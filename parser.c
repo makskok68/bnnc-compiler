@@ -504,26 +504,6 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             }
         }
 
-        // 5b. Bare paragraph [Banan] ... [Banan] — print template, whitespace-insensitive
-        if (strncmp(src + i, "[Banan]", 7) == 0) {
-            int jb = banan_skip_ws(src, (int)i + 7, (int)n, line_counter);
-            if (jb < (int)n && src[jb] != '{') {
-                char *close = strstr(src + jb, "[Banan]");
-                if (close) {
-                    int ci = (int)(close - src);
-                    char *inside = trim_dup(substr_dup(src, (size_t)jb, (size_t)ci));
-                    if (*inside && !push_paragraph_prints(&p.body, inside)) {
-                        Stmt s = {.type = STMT_PRINT};
-                        s.as.print_expr = parse_banan_brace_expr(inside);
-                        stmt_push(&p.body, s);
-                    }
-                    free(inside);
-                    i = (size_t)ci + 7;
-                    continue;
-                }
-            }
-        }
-
         if (strncmp(src + i, "Banan(", 6) == 0) {
             int l = (int)i + 5;
             int r = find_matching(src, l, '(', ')');
