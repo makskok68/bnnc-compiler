@@ -302,6 +302,34 @@ static void parse_decls_into(StmtList *out, const char *block) {
     free(tmp);
 }
 
+static int banan_skip_ws(const char *src, int j, int n, int *line_counter) {
+    while (j < n && isspace((unsigned char)src[j])) {
+        if (src[j] == '\n') (*line_counter)++;
+        j++;
+    }
+    return j;
+}
+
+static int push_paragraph_prints(StmtList *out, const char *content) {
+    int count = 0;
+    size_t i = 0, n = strlen(content);
+    while (i < n) {
+        char *m = strstr(content + i, "Banan{");
+        if (!m) break;
+        size_t start = (size_t)(m - content);
+        char *close = strchr(m + 6, '}');
+        if (!close) break;
+        char *inner = substr_dup(content, start + 6, (size_t)(close - content));
+        Stmt s = {.type = STMT_PRINT};
+        s.as.print_expr = parse_banan_brace_expr(inner);
+        free(inner);
+        stmt_push(out, s);
+        count++;
+        i = (size_t)(close - content) + 1;
+    }
+    return count;
+}
+
 static Program parse_block(const char *src, int *line_counter, char **err) {
     Program p = {0};
     size_t n = strlen(src);
@@ -429,41 +457,71 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             continue;
         }
 
-        // 4. Standardutskrift (Print) på toppnivå
-        if (strncmp(src + i, "Banan([Banan]Banan{", 19) == 0) {
-            char *p1 = (char *)src + i + 19;
-            char *p2 = strstr(p1, "}[Banan])");
-            if (!p2) {
-                char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Unterminated Banan(...) text print block statement at line %d", *line_counter);
-                *err = xstrdup(err_buf);
-                return p;
+        // 4. Standardutskrift (Print) på toppnivå — whitespace-insensitive:
+        //    Banan( [Banan] Banan{...} [Banan] ) on one line or spread across lines
+        if (strncmp(src + i, "Banan(", 6) == 0) {
+            int j = banan_skip_ws(src, (int)i + 6, (int)n, line_counter);
+            int k = -1;
+            if (j + 7 <= (int)n && strncmp(src + j, "[Banan]", 7) == 0)
+                k = banan_skip_ws(src, j + 7, (int)n, line_counter);
+            char *close = (k >= 0 && src[k] != '{') ? strstr(src + k, "[Banan]") : NULL;
+            if (close) {
+                int ci = (int)(close - src);
+                char *inside = trim_dup(substr_dup(src, (size_t)k, (size_t)ci));
+                int a = banan_skip_ws(src, ci + 7, (int)n, line_counter);
+                if (a < (int)n && src[a] == ')') {
+                    if (*inside && !push_paragraph_prints(&p.body, inside)) {
+                        Stmt s = {.type = STMT_PRINT};
+                        s.as.print_expr = parse_banan_brace_expr(inside);
+                        stmt_push(&p.body, s);
+                    }
+                    free(inside);
+                    i = (size_t)a + 1;
+                    continue;
+                }
+                free(inside);
             }
-            char *inside = substr_dup(src, (size_t)(p1 - src), (size_t)(p2 - src));
-            Stmt s = {.type = STMT_PRINT};
-            s.as.print_expr = parse_banan_brace_expr(inside);
-            free(inside);
-            stmt_push(&p.body, s);
-            i = (size_t)(p2 - src) + 9;
-            continue;
         }
 
-        // 5. Blocketablering ([Banan] { ... } eller Banan( [Banan] { ... } ))
-        if (strncmp(src + i, "[Banan] {", 9) == 0) {
-            int r = find_matching(src, (int)i + 8, '{', '}');
-            if (r < 0) {
-                char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Missing closing curly brace for [Banan] block statement at line %d", *line_counter);
-                *err = xstrdup(err_buf);
-                return p;
+        // 5. Blocketablering ([Banan] { ... } eller Banan( [Banan] { ... } )) — whitespace-insensitive
+        if (strncmp(src + i, "[Banan]", 7) == 0) {
+            int jb = banan_skip_ws(src, (int)i + 7, (int)n, line_counter);
+            if (jb < (int)n && src[jb] == '{') {
+                int r = find_matching(src, jb, '{', '}');
+                if (r < 0) {
+                    char err_buf[256];
+                    snprintf(err_buf, sizeof(err_buf), "[ParseError] Missing closing curly brace for [Banan] block statement at line %d", *line_counter);
+                    *err = xstrdup(err_buf);
+                    return p;
+                }
+                char *decls = substr_dup(src, (size_t)jb + 1, (size_t)r);
+                Stmt s = {.type = STMT_DECL_BLOCK};
+                parse_decls_into(&s.as.decl_block, decls);
+                stmt_push(&p.body, s);
+                free(decls);
+                i = (size_t)r + 1;
+                continue;
             }
-            char *decls = substr_dup(src, i + 9, (size_t)r);
-            Stmt s = {.type = STMT_DECL_BLOCK};
-            parse_decls_into(&s.as.decl_block, decls);
-            stmt_push(&p.body, s);
-            free(decls);
-            i = (size_t)r + 1;
-            continue;
+        }
+
+        // 5b. Bare paragraph [Banan] ... [Banan] — print template, whitespace-insensitive
+        if (strncmp(src + i, "[Banan]", 7) == 0) {
+            int jb = banan_skip_ws(src, (int)i + 7, (int)n, line_counter);
+            if (jb < (int)n && src[jb] != '{') {
+                char *close = strstr(src + jb, "[Banan]");
+                if (close) {
+                    int ci = (int)(close - src);
+                    char *inside = trim_dup(substr_dup(src, (size_t)jb, (size_t)ci));
+                    if (*inside && !push_paragraph_prints(&p.body, inside)) {
+                        Stmt s = {.type = STMT_PRINT};
+                        s.as.print_expr = parse_banan_brace_expr(inside);
+                        stmt_push(&p.body, s);
+                    }
+                    free(inside);
+                    i = (size_t)ci + 7;
+                    continue;
+                }
+            }
         }
 
         if (strncmp(src + i, "Banan(", 6) == 0) {
