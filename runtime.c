@@ -1,0 +1,425 @@
+#include "bnnc.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+typedef struct {
+    char *name;
+    StmtList body;
+    Env env;
+} SubClassInstance;
+
+struct ClassInstance {
+    char *name;
+    SubClassInstance *subs;
+    size_t subs_len;
+};
+
+static char *xstrdup(const char *s) {
+    if (!s) return NULL;
+    size_t n = strlen(s);
+    char *d = calloc(n + 1, 1);
+    memcpy(d, s, n);
+    return d;
+}
+
+static void out_push(Output *o, const char *line) {
+    if (o->len == o->cap) {
+        o->cap = o->cap ? o->cap * 2 : 8;
+        o->lines = realloc(o->lines, o->cap * sizeof(char *));
+    }
+    o->lines[o->len++] = xstrdup(line);
+}
+
+static Value value_copy(Value v) {
+    Value c = v;
+    c.s = v.s ? xstrdup(v.s) : NULL;
+    return c;
+}
+
+static void env_set(Env *e, const char *k, Value v) {
+    for (size_t i = 0; i < e->len; i++) {
+        if (strcmp(e->keys[i], k) == 0) {
+            free(e->vals[i].s);
+            e->vals[i] = value_copy(v);
+            return;
+        }
+    }
+    if (e->len == e->cap) {
+        e->cap = e->cap ? e->cap * 2 : 8;
+        e->keys = realloc(e->keys, e->cap * sizeof(char *));
+        e->vals = realloc(e->vals, e->cap * sizeof(Value));
+    }
+    e->keys[e->len] = xstrdup(k);
+    e->vals[e->len] = value_copy(v);
+    e->len++;
+}
+
+static Value env_get(Env *e, const char *k, bool *ok) {
+    for (size_t i = 0; i < e->len; i++) {
+        if (strcmp(e->keys[i], k) == 0) {
+            *ok = true;
+            return e->vals[i];
+        }
+    }
+    *ok = false;
+    Value v = {0};
+    return v;
+}
+
+static void env_free(Env *e) {
+    for (size_t i = 0; i < e->len; i++) { free(e->keys[i]); free(e->vals[i].s); }
+    free(e->keys); free(e->vals);
+}
+
+static Env env_copy(const Env *src) {
+    Env d = {0};
+    for (size_t i = 0; i < src->len; i++) env_set(&d, src->keys[i], src->vals[i]);
+    return d;
+}
+
+static char *value_to_str(Value v) {
+    char buf[64];
+    if (v.type == VAL_STRING) return xstrdup(v.s ? v.s : "");
+    if (v.type == VAL_BOOL) return xstrdup(v.b ? "1" : "0");
+    snprintf(buf, sizeof(buf), "%ld", v.i);
+    return xstrdup(buf);
+}
+
+static char* resolve_side(Env *env, char *side) {
+    // Трим только пробелов и круглых скобок
+    while (*side && (*side == ' ' || *side == '(')) side++;
+    size_t slen = strlen(side);
+    while (slen > 0 && (side[slen - 1] == ' ' || side[slen - 1] == ')')) {
+        side[slen - 1] = '\0';
+        slen--;
+    }
+
+    char *bstart = strstr(side, "Banan{");
+    if (bstart) {
+        char *vn = xstrdup(bstart + 6);
+        char *end = strchr(vn, '}');
+        if (end) {
+            *end = '\0';
+            bool ok;
+            Value v = env_get(env, vn, &ok);
+            free(vn);
+            return ok ? value_to_str(v) : xstrdup("");
+        }
+        free(vn);
+    }
+    if (strcmp(side, "Banan[1]") == 0) return xstrdup("1");
+    if (strcmp(side, "Banan[0]") == 0) return xstrdup("0");
+    return xstrdup(side);
+}
+
+static void skip_ws_rt(const char **p) {
+    while (**p && isspace((unsigned char)**p)) (*p)++;
+}
+
+static int parse_math_expr_rt(const char **p, long *out);
+
+static int parse_math_factor_rt(const char **p, long *out) {
+    skip_ws_rt(p);
+    if (**p == '(') {
+        (*p)++;
+        if (!parse_math_expr_rt(p, out)) return 0;
+        skip_ws_rt(p);
+        if (**p != ')') return 0;
+        (*p)++;
+        return 1;
+    }
+    char *end = NULL;
+    long v = strtol(*p, &end, 10);
+    if (end == *p) return 0;
+    *p = end;
+    *out = v;
+    return 1;
+}
+
+static int parse_math_term_rt(const char **p, long *out) {
+    if (!parse_math_factor_rt(p, out)) return 0;
+    for (;;) {
+        skip_ws_rt(p);
+        char op = **p;
+        if (op != '*' && op != '/') return 1;
+        (*p)++;
+        long rhs = 0;
+        if (!parse_math_factor_rt(p, &rhs)) return 0;
+        if (op == '*') *out *= rhs;
+        else { if (rhs == 0) return 0; *out /= rhs; }
+    }
+}
+
+static int parse_math_expr_rt(const char **p, long *out) {
+    if (!parse_math_term_rt(p, out)) return 0;
+    for (;;) {
+        skip_ws_rt(p);
+        char op = **p;
+        if (op != '+' && op != '-') return 1;
+        (*p)++;
+        long rhs = 0;
+        if (!parse_math_term_rt(p, &rhs)) return 0;
+        if (op == '+') *out += rhs;
+        else *out -= rhs;
+    }
+}
+
+static Value eval_expr(Runtime *rt, Env *env, const Expr *e, char **err) {
+    (void)rt;
+    Value v = {0};
+    if (e->type == EXPR_LITERAL) {
+        char *end = NULL;
+        long n = strtol(e->literal ? e->literal : "", &end, 10);
+        if (e->literal && *e->literal && end && *end == '\0') { v.type = VAL_INT; v.i = n; }
+        else { v.type = VAL_STRING; v.s = xstrdup(e->literal ? e->literal : ""); }
+        return v;
+    }
+    if (e->type == EXPR_BOOL) { v.type = VAL_BOOL; v.b = e->b; return v; }
+    if (e->type == EXPR_VAR) {
+        bool ok = false; v = env_get(env, e->var, &ok);
+        if (!ok) { *err = xstrdup("RuntimeError: undefined variable"); }
+        return v;
+    }
+    if (e->type == EXPR_FSTRING) {
+        size_t cap = 64, len = 0;
+        char *out = calloc(cap, 1);
+        for (size_t i = 0; i < e->fstr.len; i++) {
+            char *part = NULL;
+            if (e->fstr.parts[i].is_var) {
+                bool ok = false;
+                Value pv = env_get(env, e->fstr.parts[i].text, &ok);
+                if (!ok) part = xstrdup("<undef>");
+                else part = value_to_str(pv);
+            } else part = xstrdup(e->fstr.parts[i].text);
+            size_t np = strlen(part);
+            if (len + np + 1 > cap) { cap = (len + np + 1) * 2; out = realloc(out, cap); }
+            memcpy(out + len, part, np); len += np; out[len] = '\0';
+            free(part);
+        }
+
+        if (strncmp(out, "[MATH]", 6) == 0) {
+            long res = 0;
+            const char *mp = out + 6;
+            if (parse_math_expr_rt(&mp, &res)) {
+                skip_ws_rt(&mp);
+                if (*mp == '\0') {
+                    free(out);
+                    v.type = VAL_INT; v.i = res; return v;
+                }
+            }
+            char *tmp = xstrdup(out + 6); free(out); out = tmp;
+        }
+
+        v.type = VAL_STRING; v.s = out; return v;
+    }
+    *err = xstrdup("RuntimeError: bad expression");
+    return v;
+}
+
+static struct ClassInstance *class_find(Runtime *rt, const char *name) {
+    for (size_t i = 0; i < rt->classes.len; i++) if (strcmp(rt->classes.items[i].name, name) == 0) return &rt->classes.items[i];
+    return NULL;
+}
+
+static void class_store(Runtime *rt, struct ClassInstance ci) {
+    if (rt->classes.len == rt->classes.cap) {
+        rt->classes.cap = rt->classes.cap ? rt->classes.cap * 2 : 4;
+        rt->classes.items = realloc(rt->classes.items, rt->classes.cap * sizeof(struct ClassInstance));
+    }
+    rt->classes.items[rt->classes.len++] = ci;
+}
+
+static int exec_stmt(Runtime *rt, Env *env, const Stmt *s, char **err);
+
+static int exec_class_call(Runtime *rt, const char *cls, const char *sub, char **err) {
+    struct ClassInstance *ci = class_find(rt, cls);
+    if (!ci) { *err = xstrdup("RuntimeError: unknown class"); return -1; }
+    for (size_t i = 0; i < ci->subs_len; i++) {
+        if (sub && strcmp(ci->subs[i].name, sub) != 0) continue;
+        for (size_t j = 0; j < ci->subs[i].body.len; j++) {
+            if (exec_stmt(rt, &ci->subs[i].env, &ci->subs[i].body.items[j], err) != 0) return -1;
+        }
+        if (sub) break;
+    }
+    return 0;
+}
+
+static int import_lib(Runtime *rt, const char *path, const char *class_name, char **err) {
+    char *full = path_join_dup(rt->source_dir ? rt->source_dir : ".", path);
+    char *src = read_file(full);
+    if (!src) { free(full); *err = xstrdup("RuntimeError: library not found"); return -1; }
+    Program p = parse_program(src, err);
+    free(src);
+    if (*err) { free(full); return -1; }
+    char *old_dir = xstrdup(rt->source_dir);
+    char *libdir = path_dirname_dup(full);
+    free(rt->source_dir);
+    rt->source_dir = xstrdup(libdir);
+    free(libdir);
+    if (runtime_run(rt, &p, err) != 0) { free(old_dir); free(full); return -1; }
+    free(rt->source_dir);
+    rt->source_dir = old_dir;
+    if (!class_find(rt, class_name)) { *err = xstrdup("RuntimeError: class not found in lib"); free(full); return -1; }
+    /* v1: keep imported AST alive for class method bodies */
+    free(full);
+    return 0;
+}
+
+static int exec_stmt(Runtime *rt, Env *env, const Stmt *s, char **err) {
+    switch (s->type) {
+        case STMT_PRINT: {
+            Value v = eval_expr(rt, env, &s->as.print_expr, err);
+            if (*err) return -1;
+            char *str = value_to_str(v);
+            out_push(&rt->output, str);
+            if (rt->echo_output) printf("%s\n", str);
+            free(str);
+            if (v.type == VAL_STRING) free(v.s);
+            return 0;
+        }
+        case STMT_VAR_DECL: {
+            Value v = eval_expr(rt, env, &s->as.var_decl.value, err);
+            if (*err) return -1;
+            env_set(env, s->as.var_decl.name, v);
+            if (v.type == VAL_STRING) free(v.s);
+            return 0;
+        }
+        case STMT_DECL_BLOCK:
+            for (size_t i = 0; i < s->as.decl_block.len; i++) if (exec_stmt(rt, env, &s->as.decl_block.items[i], err) != 0) return -1;
+            return 0;
+        case STMT_IMPORT:
+            return import_lib(rt, s->as.lib_import.path, s->as.lib_import.class_name, err);
+        case STMT_CLASS: {
+            struct ClassInstance ci = {0};
+            ci.name = xstrdup(s->as.class_def.name);
+            Env class_env = {0};
+            for (size_t i = 0; i < s->as.class_def.init_body.len; i++) if (exec_stmt(rt, &class_env, &s->as.class_def.init_body.items[i], err) != 0) return -1;
+            ci.subs_len = s->as.class_def.subs_len;
+            ci.subs = calloc(ci.subs_len, sizeof(SubClassInstance));
+            for (size_t i = 0; i < ci.subs_len; i++) {
+                ci.subs[i].name = xstrdup(s->as.class_def.subs[i].name);
+                ci.subs[i].body = s->as.class_def.subs[i].body;
+                ci.subs[i].env = env_copy(&class_env);
+            }
+            env_free(&class_env);
+            class_store(rt, ci);
+            return 0;
+        }
+        case STMT_CLASS_CALL:
+            return exec_class_call(rt, s->as.class_call.class_name, s->as.class_call.sub_name, err);
+        case STMT_FOR:
+        case STMT_WHILE: {
+            Value c = eval_expr(rt, env, &s->as.loop.count, err);
+            if (*err) return -1;
+            long it = 0;
+            if (c.type == VAL_BOOL) it = c.b ? -1 : 0;
+            else if (c.type == VAL_INT) it = s->as.loop.exact ? c.i : c.i - 1;
+            else it = atol(c.s ? c.s : "0");
+            if (c.type == VAL_STRING) free(c.s);
+            if (it < 0) {
+                for (int guard = 0; guard < 100000; guard++) for (size_t i = 0; i < s->as.loop.body.len; i++) if (exec_stmt(rt, env, &s->as.loop.body.items[i], err) != 0) return -1;
+            } else {
+                for (long k = 0; k < it; k++) for (size_t i = 0; i < s->as.loop.body.len; i++) if (exec_stmt(rt, env, &s->as.loop.body.items[i], err) != 0) return -1;
+            }
+            return 0;
+        }
+        case STMT_IF: {
+            bool condition_truth = false;
+            if (s->as.if_stmt.condition.type == EXPR_LITERAL && s->as.if_stmt.condition.literal) {
+                char *lit = s->as.if_stmt.condition.literal;
+                char *op_neq = strstr(lit, " !== ");
+                char *op_eq = strstr(lit, " == ");
+
+                // Приоритет отдаем более длинному оператору !==
+                if (op_neq || op_eq) {
+                    bool is_neq = (op_neq != NULL);
+                    // Если нашли оба, проверяем, не является ли == частью !==
+                    if (op_neq && op_eq && (op_eq == op_neq + 1)) {
+                        is_neq = true;
+                    }
+                    
+                    char *op = is_neq ? op_neq : op_eq;
+                    size_t op_len = is_neq ? 5 : 4;
+
+                    // Разделяем на левую и правую части
+                    size_t lhs_len = (size_t)(op - lit);
+                    char *lhs_raw = malloc(lhs_len + 1);
+                    memcpy(lhs_raw, lit, lhs_len); lhs_raw[lhs_len] = '\0';
+                    char *rhs_raw = xstrdup(op + op_len);
+
+                    char *v1 = resolve_side(env, lhs_raw);
+                    char *v2 = resolve_side(env, rhs_raw);
+                    bool match = (strcmp(v1, v2) == 0);
+                    condition_truth = is_neq ? !match : match;
+
+                    free(lhs_raw); free(rhs_raw); free(v1); free(v2);
+                } else {
+                    // Старый фоллбек для одиночных значений
+                    if (strstr(lit, "Banan[1]") || strstr(lit, "Banan{1}")) condition_truth = true;
+                }
+            } else if (s->as.if_stmt.condition.type == EXPR_BOOL) {
+                condition_truth = s->as.if_stmt.condition.b;
+            }
+
+            if (condition_truth) {
+                for (size_t i = 0; i < s->as.if_stmt.then_body.len; i++) {
+                    if (exec_stmt(rt, env, &s->as.if_stmt.then_body.items[i], err) != 0) return -1;
+                }
+            } else {
+                for (size_t i = 0; i < s->as.if_stmt.else_body.len; i++) {
+                    if (exec_stmt(rt, env, &s->as.if_stmt.else_body.items[i], err) != 0) return -1;
+                }
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+void runtime_init(Runtime *rt, const char *source_dir) {
+    memset(rt, 0, sizeof(*rt));
+    rt->source_dir = xstrdup(source_dir ? source_dir : ".");
+    rt->echo_output = true;
+}
+
+void runtime_free(Runtime *rt) {
+    env_free(&rt->env);
+    for (size_t i = 0; i < rt->classes.len; i++) {
+        free(rt->classes.items[i].name);
+        for (size_t j = 0; j < rt->classes.items[i].subs_len; j++) {
+            free(rt->classes.items[i].subs[j].name);
+            env_free(&rt->classes.items[i].subs[j].env);
+        }
+        free(rt->classes.items[i].subs);
+    }
+    free(rt->classes.items);
+    for (size_t i = 0; i < rt->output.len; i++) free(rt->output.lines[i]);
+    free(rt->output.lines);
+    free(rt->source_dir);
+}
+
+int runtime_run(Runtime *rt, const Program *p, char **err) {
+    *err = NULL;
+    for (size_t i = 0; i < p->body.len; i++) {
+        if (exec_stmt(rt, &rt->env, &p->body.items[i], err) != 0) return -1;
+    }
+    return 0;
+}
+
+char *runtime_output_joined(const Runtime *rt) {
+    size_t n = 1;
+    for (size_t i = 0; i < rt->output.len; i++) n += strlen(rt->output.lines[i]) + 1;
+    char *out = calloc(n, 1);
+    size_t k = 0;
+    for (size_t i = 0; i < rt->output.len; i++) {
+        size_t m = strlen(rt->output.lines[i]);
+        memcpy(out + k, rt->output.lines[i], m);
+        k += m;
+        out[k++] = '\n';
+    }
+    out[k] = '\0';
+    return out;
+}
