@@ -476,18 +476,12 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                 return p; 
             }
             char *inside = substr_dup(src, (size_t)l + 1, (size_t)r);
-            if (strstr(inside, "[Banan] {")) {
-                char *b1 = strstr(inside, "{");
-                char *b2 = strrchr(inside, '}');
-                if (b1 && b2 && b2 > b1) {
-                    char *decls = substr_dup(inside, (size_t)(b1 - inside) + 1, (size_t)(b2 - inside));
-                    Stmt s = {.type = STMT_DECL_BLOCK};
-                    parse_decls_into(&s.as.decl_block, decls);
-                    stmt_push(&p.body, s);
-                    free(decls);
-                }
-            }
+            int sub_lines = *line_counter;
+            Program sub = parse_block(inside, &sub_lines, err);
             free(inside);
+            if (*err) return p;
+            for (size_t k = 0; k < sub.body.len; k++) stmt_push(&p.body, sub.body.items[k]);
+            free(sub.body.items);
             i = (size_t)r + 1;
             continue;
         }
@@ -584,13 +578,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             char *subs = substr_dup(src, (size_t)p2 + 1, (size_t)r2);
             Stmt s = {.type = STMT_CLASS};
             s.as.class_def.name = name;
-            char *ib = strstr(init, "{");
-            char *ie = strrchr(init, '}');
-            if (ib && ie && ie > ib) {
-                char *decls = substr_dup(init, (size_t)(ib - init) + 1, (size_t)(ie - init));
-                parse_decls_into(&s.as.class_def.init_body, decls);
-                free(decls);
-            }
+            parse_decls_into(&s.as.class_def.init_body, init);
             for (size_t k = 0; k < strlen(subs);) {
                 char *m = strstr(subs + k, "[Banan{Class(");
                 if (!m) break;
