@@ -521,7 +521,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
         }
         if (i >= n) break;
 
-        // 1. Importer: Banan({ ...dekor... ]: [path](Class[A, B])})
+        // 1. Importer: Banan({ ...dekor... ]: [path](<Banan{1}:[A, B]>)})
         if (strncmp(src + i, "Banan({", 7) == 0) {
             int lp = (int)i + 5;
             int rp = find_matching(src, lp, '(', ')');
@@ -533,8 +533,8 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             }
             char *inside = substr_dup(src, (size_t)lp + 1, (size_t)rp);
             char *pfx = strstr(inside, "]: [");
-            char *c1 = strstr(inside, "(Class[");
-            char *c2 = c1 ? strchr(c1 + 7, ']') : NULL;
+            char *c1 = strstr(inside, "(<Banan{1}:[");
+            char *c2 = c1 ? strchr(c1 + 12, ']') : NULL;
             char *p2 = pfx ? strchr(pfx + 4, ']') : NULL;
             if (!pfx || !c1 || !c2 || !p2) {
                 free(inside);
@@ -545,7 +545,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             }
             Stmt s = {.type = STMT_IMPORT};
             s.as.lib_import.path = substr_dup(inside, (size_t)((pfx + 4) - inside), (size_t)(p2 - inside));
-            s.as.lib_import.class_name = substr_dup(inside, (size_t)(c1 - inside) + 7, (size_t)(c2 - inside));
+            s.as.lib_import.class_name = substr_dup(inside, (size_t)(c1 - inside) + 12, (size_t)(c2 - inside));
             stmt_push(&p.body, s);
             free(inside);
             i = (size_t)rp + 1;
