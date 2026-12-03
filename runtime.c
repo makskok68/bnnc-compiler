@@ -236,7 +236,7 @@ static int parse_math_expr_rt(const char **p, long *out) {
     }
 }
 
-static char *choice_eval(const char *expr) {
+static char *choice_eval(const char *expr, bool no_minus) {
     static int seeded = 0;
     if (!seeded) { srand((unsigned)(time(NULL) ^ (getpid() << 16))); seeded = 1; }
     const char *sep = strstr(expr, "=?");
@@ -276,7 +276,7 @@ static char *choice_eval(const char *expr) {
             const char *pp = side;
             if (*side && parse_math_expr_rt(&pp, &n) && *pp == '\0') {
                 free(side);
-                long lo = up ? n : -1048576L;
+                long lo = up ? n : (no_minus ? 0 : -1048576L);
                 long hi = up ? 1048576L : n;
                 long r = (lo == hi) ? lo : lo + rand() % (int)(hi - lo + 1);
                 char buf[32];
@@ -321,15 +321,18 @@ static char *choice_splice(const char *in) {
     char *out = malloc(cap);
     size_t o = 0;
     for (size_t i = 0; in[i];) {
-        if (strncmp(in + i, "[CHOICE]\"", 9) == 0) {
-            const char *q1 = in + i + 8;
+        bool no_minus = false;
+        const char *q1 = NULL;
+        if (strncmp(in + i, "[CHOICE]\"", 9) == 0) q1 = in + i + 8;
+        else if (strncmp(in + i, "[CHOICE:-]\"", 11) == 0) { q1 = in + i + 10; no_minus = true; }
+        if (q1) {
             const char *q2 = strchr(q1 + 1, '"');
             if (q2) {
                 size_t elen = (size_t)(q2 - q1) - 1;
                 char *expr = malloc(elen + 1);
                 memcpy(expr, q1 + 1, elen);
                 expr[elen] = '\0';
-                char *picked = choice_eval(expr);
+                char *picked = choice_eval(expr, no_minus);
                 size_t pl = strlen(picked);
                 if (o + pl + 1 > cap) { cap = (o + pl + 1) * 2; out = realloc(out, cap); }
                 memcpy(out + o, picked, pl);
@@ -351,7 +354,7 @@ static Value eval_expr(Runtime *rt, Env *env, const Expr *e, char **err) {
     (void)rt;
     Value v = {0};
     if (e->type == EXPR_LITERAL) {
-        if (e->literal && strncmp(e->literal, "[CHOICE]", 8) == 0) {
+        if (e->literal && strncmp(e->literal, "[CHOICE", 7) == 0) {
             v.type = VAL_STRING;
             v.s = choice_splice(e->literal);
             return v;
@@ -385,7 +388,7 @@ static Value eval_expr(Runtime *rt, Env *env, const Expr *e, char **err) {
             free(part);
         }
 
-        if (strstr(out, "[CHOICE]")) {
+        if (strstr(out, "[CHOICE")) {
             char *spliced = choice_splice(out);
             free(out);
             out = spliced;

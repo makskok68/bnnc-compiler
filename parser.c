@@ -60,7 +60,9 @@ static Expr parse_banan_brace_expr(const char *raw) {
             i += 2;
             continue;
         }
-        if (strncmp(raw + i, "[Banan<Banan:&:[Banan<Banan{2}>]", 32) == 0) {
+        int no_minus = 0;
+        if (strncmp(raw + i, "[Banan<Banan:&:[Banan<Banan{2}:{Banan:-}>]", 42) == 0) no_minus = 1;
+        if (strncmp(raw + i, "[Banan<Banan:&:[Banan<Banan{2}>]", 32) == 0 || no_minus) {
             const char *q1 = strchr(raw + i, '"');
             if (q1 && q1 > raw + i) {
                 const char *q2 = strchr(q1 + 1, '"');
@@ -71,10 +73,15 @@ static Expr parse_banan_brace_expr(const char *raw) {
                         free(txt);
                     }
                     size_t span = (size_t)(q2 - q1) + 1;
-                    char *txt2 = malloc(8 + span + 1);
-                    memcpy(txt2, "[CHOICE]\"", 8);
-                    memcpy(txt2 + 8, q1, span);
-                    txt2[8 + span] = '\0';
+                    char *txt2 = malloc(10 + span + 1);
+                    if (no_minus) {
+                        memcpy(txt2, "[CHOICE:-]\"", 10);
+                        memcpy(txt2 + 10, q1, span);
+                    } else {
+                        memcpy(txt2, "[CHOICE]\"", 8);
+                        memcpy(txt2 + 8, q1, span);
+                    }
+                    txt2[(no_minus ? 10 : 8) + span] = '\0';
                     if (strstr(txt2, "[Banan<Banan>]")) {
                         Expr sub = parse_banan_brace_expr(txt2);
                         if (sub.fstr.len > 1) {
@@ -254,13 +261,15 @@ static Expr parse_rhs_expr(const char *rhs) {
         free(t);
         return e;
     }
-    if (strncmp(t, "[Banan<Banan:&:[Banan<Banan{2}>]", 32) == 0) {
+    int no_minus = 0;
+    if (strncmp(t, "[Banan<Banan:&:[Banan<Banan{2}:{Banan:-}>]", 42) == 0) no_minus = 1;
+    if (strncmp(t, "[Banan<Banan:&:[Banan<Banan{2}>]", 32) == 0 || no_minus) {
         char *q1 = strchr(t, '"');
         char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
         if (q1 && q2 && q2 > q1) {
             char *expr = substr_dup(t, (size_t)(q1 - t) + 1, (size_t)(q2 - t));
-            char *chunk = malloc(strlen(expr) + 11);
-            sprintf(chunk, "[CHOICE]\"%s\"", expr);
+            char *chunk = malloc(strlen(expr) + 13);
+            sprintf(chunk, no_minus ? "[CHOICE:-]\"%s\"" : "[CHOICE]\"%s\"", expr);
             free(expr);
             if (strstr(chunk, "[Banan<Banan>]")) {
                 e = parse_banan_brace_expr(chunk);
@@ -492,7 +501,7 @@ static void parse_decls_into(StmtList *out, const char *block, int start_line, c
                 }
                 if (s.as.var_decl.value.type == EXPR_LITERAL && s.as.var_decl.value.literal &&
                     s.as.var_decl.value.literal[0] == '[' &&
-                    strncmp(s.as.var_decl.value.literal, "[CHOICE]", 8) != 0) {
+                    strncmp(s.as.var_decl.value.literal, "[CHOICE", 7) != 0) {
                     char hint[256];
                     banan_m_hint(hint, sizeof(hint), s.as.var_decl.value.literal);
                     *err = format_parse_error(line, "[Banan", hint);
