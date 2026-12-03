@@ -781,8 +781,30 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
 
 Program parse_program(const char *src, char **err) {
     *err = NULL;
+    size_t n = strlen(src);
+    char *clean = malloc(n + 1);
+    size_t o = 0, i = 0;
+    while (i < n) {
+        if (src[i] == '&' && src[i + 1] == '_' && src[i + 2] == '_') {
+            const char *close = strstr(src + i + 3, "__$");
+            if (!close) {
+                free(clean);
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Comment &__ is never closed with __$");
+                *err = xstrdup(err_buf);
+                Program p = {0};
+                return p;
+            }
+            i = (size_t)(close - src) + 3;
+            continue;
+        }
+        clean[o++] = src[i++];
+    }
+    clean[o] = '\0';
     int total_lines = 1;
-    return parse_block(src, &total_lines, err);
+    Program p = parse_block(clean, &total_lines, err);
+    free(clean);
+    return p;
 }
 
 static void print_expr(const Expr *e) {
