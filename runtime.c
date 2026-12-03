@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <dirent.h>
+#include <fnmatch.h>
 
 typedef struct {
     char *name;
@@ -247,24 +249,90 @@ static int exec_class_call(Runtime *rt, const char *cls, const char *sub, char *
     return 0;
 }
 
-static int import_lib(Runtime *rt, const char *path, const char *class_name, char **err) {
-    char *full = path_join_dup(rt->source_dir ? rt->source_dir : ".", path);
+static int import_file(Runtime *rt, const char *full, char **err) {
     char *src = read_file(full);
-    if (!src) { free(full); *err = xstrdup("RuntimeError: library not found"); return -1; }
+    if (!src) { *err = xstrdup("RuntimeError: library not found"); return -1; }
     Program p = parse_program(src, err);
     free(src);
-    if (*err) { free(full); return -1; }
+    if (*err) return -1;
     char *old_dir = xstrdup(rt->source_dir);
     char *libdir = path_dirname_dup(full);
     free(rt->source_dir);
     rt->source_dir = xstrdup(libdir);
     free(libdir);
-    if (runtime_run(rt, &p, err) != 0) { free(old_dir); free(full); return -1; }
+    if (runtime_run(rt, &p, err) != 0) { free(old_dir); return -1; }
     free(rt->source_dir);
     rt->source_dir = old_dir;
-    if (!class_find(rt, class_name)) { *err = xstrdup("RuntimeError: class not found in lib"); free(full); return -1; }
     /* v1: keep imported AST alive for class method bodies */
-    free(full);
+    return 0;
+}
+
+static int name_cmp(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int import_lib(Runtime *rt, const char *path, const char *class_name, char **err) {
+    char *base = path_join_dup(rt->source_dir ? rt->source_dir : ".", path);
+    if (!strchr(path, '*')) {
+        int rc = import_file(rt, base, err);
+        free(base);
+        if (rc != 0) return -1;
+    } else {
+        char *slash = strrchr(base, '/');
+        char *dir = slash ? xstrdup(base) : xstrdup(".");
+        const char *pat;
+        if (slash) {
+            dir[slash - base] = '\0';
+            pat = slash + 1;
+        } else {
+            pat = base;
+        }
+        DIR *d = opendir(dir);
+        if (!d) {
+            *err = xstrdup("RuntimeError: library directory not found");
+            free(dir); free(base);
+            return -1;
+        }
+        int star_only = strcmp(pat, "*") == 0;
+        char **names = NULL;
+        size_t n = 0, cap = 0;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            const char *nm = de->d_name;
+            if (nm[0] == '.') continue;
+            if (star_only) {
+                const char *ext = strrchr(nm, '.');
+                if (!ext || strcmp(ext, ".bnnl") != 0) continue;
+            } else if (fnmatch(pat, nm, 0) != 0) {
+                continue;
+            }
+            if (n == cap) {
+                cap = cap ? cap * 2 : 8;
+                names = realloc(names, cap * sizeof(char *));
+            }
+            names[n++] = xstrdup(nm);
+        }
+        closedir(d);
+        if (n == 0) {
+            *err = xstrdup("RuntimeError: no libraries match import pattern");
+            free(dir); free(base);
+            return -1;
+        }
+        qsort(names, n, sizeof(char *), name_cmp);
+        for (size_t i = 0; i < n; i++) {
+            char *full = path_join_dup(dir, names[i]);
+            int rc = import_file(rt, full, err);
+            free(full);
+            free(names[i]);
+            if (rc != 0) {
+                for (size_t j = i + 1; j < n; j++) free(names[j]);
+                free(names); free(dir); free(base);
+                return -1;
+            }
+        }
+        free(names); free(dir); free(base);
+    }
+    if (!class_find(rt, class_name)) { *err = xstrdup("RuntimeError: class not found in lib"); return -1; }
     return 0;
 }
 
