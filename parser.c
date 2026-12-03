@@ -547,8 +547,6 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                 return p; 
             }
             char *loop_body = substr_dup(src, (size_t)rp + 1, (size_t)rb);
-            char *ib = strstr(loop_body, "{");
-            char *ie = strrchr(loop_body, '}');
             Stmt s = {.type = is_for ? STMT_FOR : STMT_WHILE};
             s.as.loop.exact = strstr(cond, "&=") != NULL;
             if (strstr(cond, "Banan[1]")) { s.as.loop.count.type = EXPR_BOOL; s.as.loop.count.b = true; }
@@ -560,11 +558,9 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                 s.as.loop.count = parse_rhs_expr(lhs);
                 free(lhs);
             }
-            if (ib && ie && ie > ib) {
-                char *inner = substr_dup(loop_body, (size_t)(ib - loop_body) + 1, (size_t)(ie - loop_body));
+            {
                 int sub_lines = *line_counter;
-                Program pb = parse_block(inner, &sub_lines, err);
-                free(inner);
+                Program pb = parse_block(loop_body, &sub_lines, err);
                 if (*err) { free(loop_body); free(cond); return p; }
                 s.as.loop.body = pb.body;
             }
