@@ -49,9 +49,7 @@ static void fpart_push(FString *f, bool is_var, const char *text) {
 }
 
 static const char *next_interp(const char *s, int *mlen) {
-    const char *a = strstr(s, "[BananC]");
     const char *b = strstr(s, "[Banan<Banan>]");
-    if (a && (!b || a < b)) { *mlen = 8; return a; }
     if (b) { *mlen = 14; return b; }
     return NULL;
 }
@@ -198,7 +196,7 @@ static Expr parse_rhs_expr(const char *rhs) {
             char *end = strrchr(inside, '"');
             if (end && end > inside) {
                 char *expr = substr_dup(inside, 1, (size_t)(end - inside));
-                if (strstr(expr, "[BananC]")) {
+                if (strstr(expr, "[Banan<Banan>]")) {
                     char *math_wrapped = malloc(strlen(expr) + 8);
                     sprintf(math_wrapped, "[MATH]%s", expr);
                     e = parse_banan_brace_expr(math_wrapped);
