@@ -332,7 +332,27 @@ static int import_lib(Runtime *rt, const char *path, const char *class_name, cha
         }
         free(names); free(dir); free(base);
     }
-    if (!class_find(rt, class_name)) { *err = xstrdup("RuntimeError: class not found in lib"); return -1; }
+    const char *p = class_name;
+    for (;;) {
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != ',') p++;
+        const char *end = p;
+        while (end > start && isspace((unsigned char)end[-1])) end--;
+        size_t len = (size_t)(end - start);
+        char *name = malloc(len + 1);
+        memcpy(name, start, len);
+        name[len] = '\0';
+        if (!class_find(rt, name)) {
+            char *msg = malloc(len + 64);
+            sprintf(msg, "RuntimeError: class not found in lib: %s", name);
+            *err = msg;
+            free(name);
+            return -1;
+        }
+        free(name);
+    }
     return 0;
 }
 
