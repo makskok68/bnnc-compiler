@@ -20,8 +20,8 @@ int main(int argc, char **argv) {
         (!strcmp(argv[1], "-v") ||
         !strcmp(argv[1], "--version")))
     {
-        printf("banan version 1.5.1\n");
-        printf("Compiler version 1.5.1\n");
+        printf("banan version 2.0.0\n");
+        printf("Compiler version 2.0.0\n");
         printf("License: no\n");
         printf("Powered by: Makskok\n");
 

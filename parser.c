@@ -48,10 +48,18 @@ static void fpart_push(FString *f, bool is_var, const char *text) {
     f->len++;
 }
 
+static const char *next_interp(const char *s, int *mlen) {
+    const char *a = strstr(s, "[BananC]");
+    const char *b = strstr(s, "[Banan<Banan>]");
+    if (a && (!b || a < b)) { *mlen = 8; return a; }
+    if (b) { *mlen = 14; return b; }
+    return NULL;
+}
+
 static Expr parse_banan_brace_expr(const char *raw) {
     Expr e = {0};
-    const char *p = strstr(raw, "[BananC]");
-    if (!p) {
+    int mlen = 0;
+    if (!next_interp(raw, &mlen)) {
         e.type = EXPR_LITERAL;
         e.literal = xstrdup(raw);
         return e;
@@ -59,7 +67,8 @@ static Expr parse_banan_brace_expr(const char *raw) {
     e.type = EXPR_FSTRING;
     size_t i = 0, n = strlen(raw);
     while (i < n) {
-        const char *m = strstr(raw + i, "[BananC]");
+        int len2 = 0;
+        const char *m = next_interp(raw + i, &len2);
         if (!m) {
             char *tail = substr_dup(raw, i, n);
             if (*tail) fpart_push(&e.fstr, false, tail);
@@ -72,14 +81,25 @@ static Expr parse_banan_brace_expr(const char *raw) {
             if (*txt) fpart_push(&e.fstr, false, txt);
             free(txt);
         }
-        size_t j = pos + 8;
+        size_t j = pos + (size_t)len2;
         while (j < n && (isalnum((unsigned char)raw[j]) || raw[j] == '_')) j++;
-        char *vn = substr_dup(raw, pos + 8, j);
+        char *vn = substr_dup(raw, pos + (size_t)len2, j);
         fpart_push(&e.fstr, true, vn);
         free(vn);
         i = j;
     }
     return e;
+}
+
+static char *strip_terminators_dup(const char *s) {
+    size_t n = strlen(s);
+    char *out = calloc(n + 1, 1);
+    size_t o = 0;
+    for (size_t k = 0; k < n; k++) {
+        if (s[k] == '#' && s[k + 1] == '$') { k++; continue; }
+        out[o++] = s[k];
+    }
+    return out;
 }
 
 static void skip_ws(const char **p) {
@@ -237,49 +257,10 @@ static void parse_decls_into(StmtList *out, const char *block) {
         char *t = trim_dup(ln);
         if (!*t) { free(t); continue; }
 
-        // Kolla först om raden är en inbäddad Print-sats
-        if (strncmp(t, "Banan([Banan]Banan{", 19) == 0) {
-            char *p1 = t + 19;
-            char *p2 = strstr(p1, "}[Banan])");
-            if (p2) {
-                char *inside = substr_dup(t, (size_t)(p1 - t), (size_t)(p2 - t));
-                Stmt s = {.type = STMT_PRINT};
-                s.as.print_expr = parse_banan_brace_expr(inside);
-                stmt_push(out, s);
-                free(inside);
-            }
-            free(t);
-            continue;
-        }
-
         // Annars hantera som vanlig variabeldeklaration
         char *l = strstr(t, "Banan{");
         char *r = l ? strchr(l + 6, '}') : NULL;
         char *eq = strchr(t, '=');
-
-        // Поддержка вызова методов класса внутри [Banan] { ... }
-        if (strncmp(t, "[BananC{Class(", 14) == 0) {
-            char *p1 = t + 14;
-            char *p2 = strchr(p1, ')');
-            char *rb = p2 ? strchr(p2, ']') : NULL;
-            if (p2 && rb) {
-                char *ref = substr_dup(t, (size_t)(p1 - t), (size_t)(p2 - t));
-                char *dot = strchr(ref, '.');
-                Stmt s = {.type = STMT_CLASS_CALL};
-                if (dot) {
-                    *dot = '\0';
-                    s.as.class_call.class_name = xstrdup(ref);
-                    s.as.class_call.sub_name = xstrdup(dot + 1);
-                } else {
-                    s.as.class_call.class_name = xstrdup(ref);
-                    s.as.class_call.sub_name = NULL;
-                }
-                stmt_push(out, s);
-                free(ref);
-            }
-            free(t);
-            continue;
-        }
 
         if (l && r && eq && eq > r) {
             char *name = substr_dup(l, 6, (size_t)(r - l));
@@ -347,28 +328,34 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             continue; 
         }
 
-        // 1. Importer
-        if (strncmp(src + i, "Banan({Banan[Banan, Banan, BananLib]: [", 39) == 0) {
-            char *seg_end = strchr(src + i, '\n');
-            if (!seg_end) seg_end = (char *)src + n;
-            char *pfx = strstr(src + i, ": [");
-            char *p1 = pfx ? pfx + 3 : NULL;
-            char *p2 = p1 ? strchr(p1, ']') : NULL;
-            char *c1 = strstr(src + i, "(Class[");
-            char *c2 = c1 ? strchr(c1 + 7, ']') : NULL;
-            char *end = strstr(src + i, "})");
-            if (!end || end > seg_end) end = seg_end;
-            if (!p1 || !p2 || !c1 || !c2 || !end) { 
+        // 1. Importer: Banan({ ...dekor... ]: [path](Class[A, B])})
+        if (strncmp(src + i, "Banan({", 7) == 0) {
+            int lp = (int)i + 5;
+            int rp = find_matching(src, lp, '(', ')');
+            if (rp < 0) {
                 char err_buf[256];
                 snprintf(err_buf, sizeof(err_buf), "[ParseError] Malformed library import definition at line %d", *line_counter);
-                *err = xstrdup(err_buf); 
-                return p; 
+                *err = xstrdup(err_buf);
+                return p;
+            }
+            char *inside = substr_dup(src, (size_t)lp + 1, (size_t)rp);
+            char *pfx = strstr(inside, "]: [");
+            char *c1 = strstr(inside, "(Class[");
+            char *c2 = c1 ? strchr(c1 + 7, ']') : NULL;
+            char *p2 = pfx ? strchr(pfx + 4, ']') : NULL;
+            if (!pfx || !c1 || !c2 || !p2) {
+                free(inside);
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Malformed library import definition at line %d", *line_counter);
+                *err = xstrdup(err_buf);
+                return p;
             }
             Stmt s = {.type = STMT_IMPORT};
-            s.as.lib_import.path = substr_dup(src, (size_t)(p1 - src), (size_t)(p2 - src));
-            s.as.lib_import.class_name = substr_dup(src, (size_t)(c1 - src) + 7, (size_t)(c2 - src));
+            s.as.lib_import.path = substr_dup(inside, (size_t)((pfx + 4) - inside), (size_t)(p2 - inside));
+            s.as.lib_import.class_name = substr_dup(inside, (size_t)(c1 - inside) + 7, (size_t)(c2 - inside));
             stmt_push(&p.body, s);
-            i = (size_t)(end - src) + 2;
+            free(inside);
+            i = (size_t)rp + 1;
             continue;
         }
 
@@ -429,77 +416,160 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             continue;
         }
 
-        // 3. Klassmetod-anrop
-        if (strncmp(src + i, "[BananC{Class(", 14) == 0) {
-            char *p1 = (char *)src + i + 14;
-            char *p2 = strchr(p1, ')');
-            char *rb = p2 ? strchr(p2, ']') : NULL;
-            if (!p2 || !rb) { 
-                char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Broken static class method call syntax at line %d", *line_counter);
-                *err = xstrdup(err_buf); 
-                return p; 
-            }
-            char *ref = substr_dup(src, (size_t)(p1 - src), (size_t)(p2 - src));
-            char *dot = strchr(ref, '.');
-            Stmt s = {.type = STMT_CLASS_CALL};
-            if (dot) {
-                *dot = '\0';
-                s.as.class_call.class_name = xstrdup(ref);
-                s.as.class_call.sub_name = xstrdup(dot + 1);
-            } else {
-                s.as.class_call.class_name = xstrdup(ref);
-                s.as.class_call.sub_name = NULL;
-            }
-            free(ref);
-            stmt_push(&p.body, s);
-            i = (size_t)(rb - src) + 1;
-            continue;
-        }
-
-        // 4. Standardutskrift (Print) på toppnivå — whitespace-insensitive:
-        //    Banan( [Banan] Banan{...} [Banan] ) on one line or spread across lines
-        if (strncmp(src + i, "Banan(", 6) == 0) {
-            int j = banan_skip_ws(src, (int)i + 6, (int)n, line_counter);
-            int k = -1;
-            if (j + 7 <= (int)n && strncmp(src + j, "[Banan]", 7) == 0)
-                k = banan_skip_ws(src, j + 7, (int)n, line_counter);
-            char *close = (k >= 0 && src[k] != '{') ? strstr(src + k, "[Banan]") : NULL;
-            if (close) {
-                int ci = (int)(close - src);
-                char *inside = trim_dup(substr_dup(src, (size_t)k, (size_t)ci));
-                int a = banan_skip_ws(src, ci + 7, (int)n, line_counter);
-                if (a < (int)n && src[a] == ')') {
-                    if (*inside && !push_paragraph_prints(&p.body, inside)) {
-                        Stmt s = {.type = STMT_PRINT};
-                        s.as.print_expr = parse_banan_brace_expr(inside);
-                        stmt_push(&p.body, s);
+        // 3. Klasser och anrop: [Banan<Banan{1}>] += (Name) @#{ }##( )#@  /  [Banan<Banan{1}(X.Y)>]
+        if (strncmp(src + i, "[Banan<Banan{1}", 15) == 0) {
+            int j = (int)i + 15;
+            if (src[j] == '>') {
+                int kb = banan_skip_ws(src, j + 2, (int)n, line_counter);
+                if (strncmp(src + kb, "+=", 2) == 0) {
+                    int lp = banan_skip_ws(src, kb + 2, (int)n, line_counter);
+                    if (src[lp] != '(') {
+                        char err_buf[256];
+                        snprintf(err_buf, sizeof(err_buf), "[ParseError] Expected (ClassName) after += at line %d", *line_counter);
+                        *err = xstrdup(err_buf);
+                        return p;
                     }
-                    free(inside);
-                    i = (size_t)a + 1;
+                    int rp = find_matching(src, lp, '(', ')');
+                    if (rp < 0) {
+                        char err_buf[256];
+                        snprintf(err_buf, sizeof(err_buf), "[ParseError] Failed to resolve target class identification at line %d", *line_counter);
+                        *err = xstrdup(err_buf);
+                        return p;
+                    }
+                    char *name = trim_dup(substr_dup(src, (size_t)lp + 1, (size_t)rp));
+                    int bo = banan_skip_ws(src, rp + 1, (int)n, line_counter);
+                    if (strncmp(src + bo, "@#{", 3) != 0) {
+                        free(name);
+                        char err_buf[256];
+                        snprintf(err_buf, sizeof(err_buf), "[ParseError] Expected @#{ class init body opener at line %d", *line_counter);
+                        *err = xstrdup(err_buf);
+                        return p;
+                    }
+                    int brace = bo + 2;
+                    int bend = find_matching(src, brace, '{', '}');
+                    if (bend < 0 || strncmp(src + bend + 1, "##", 2) != 0) {
+                        free(name);
+                        char err_buf[256];
+                        snprintf(err_buf, sizeof(err_buf), "[ParseError] Broken class init body: expected }## at line %d", *line_counter);
+                        *err = xstrdup(err_buf);
+                        return p;
+                    }
+                    int spo = banan_skip_ws(src, bend + 3, (int)n, line_counter);
+                    if (src[spo] != '(') {
+                        free(name);
+                        char err_buf[256];
+                        snprintf(err_buf, sizeof(err_buf), "[ParseError] Expected (subs) list after class init at line %d", *line_counter);
+                        *err = xstrdup(err_buf);
+                        return p;
+                    }
+                    int spe = find_matching(src, spo, '(', ')');
+                    int aft = (spe >= 0) ? banan_skip_ws(src, spe + 1, (int)n, line_counter) : -1;
+                    if (spe < 0 || aft < 0 || strncmp(src + aft, "#@", 2) != 0) {
+                        free(name);
+                        char err_buf[256];
+                        snprintf(err_buf, sizeof(err_buf), "[ParseError] Missing )#@ class definition closer at line %d", *line_counter);
+                        *err = xstrdup(err_buf);
+                        return p;
+                    }
+                    char *init_raw = substr_dup(src, (size_t)brace + 1, (size_t)bend);
+                    char *init = strip_terminators_dup(init_raw);
+                    free(init_raw);
+                    char *subs = substr_dup(src, (size_t)spo + 1, (size_t)spe);
+                    Stmt s = {.type = STMT_CLASS};
+                    s.as.class_def.name = name;
+                    parse_decls_into(&s.as.class_def.init_body, init);
+                    for (size_t k = 0; k < strlen(subs);) {
+                        char *m = strstr(subs + k, "[Banan<Banan{1}(");
+                        if (!m) break;
+                        char *np = m + 16;
+                        char *nend = strchr(np, ')');
+                        if (!nend || nend[1] != '>' || nend[2] != ']') break;
+                        char *lb = nend + 3;
+                        while (*lb && isspace((unsigned char)*lb)) lb++;
+                        if (strncmp(lb, "@#{", 3) != 0) break;
+                        int sb = (int)(lb - subs) + 2;
+                        int send = find_matching(subs, sb, '{', '}');
+                        if (send < 0 || strncmp(subs + send + 1, "##", 2) != 0) break;
+                        char *subn = substr_dup(subs, (size_t)(np - subs), (size_t)(nend - subs));
+                        char *subb = substr_dup(subs, (size_t)sb + 1, (size_t)send);
+                        int sub_cls_lines = *line_counter;
+                        Program sp = parse_block(subb, &sub_cls_lines, err);
+                        free(subb);
+                        if (*err) { free(subn); free(init); free(subs); return p; }
+                        if (s.as.class_def.subs_len == s.as.class_def.subs_cap) {
+                            s.as.class_def.subs_cap = s.as.class_def.subs_cap ? s.as.class_def.subs_cap * 2 : 4;
+                            s.as.class_def.subs = realloc(s.as.class_def.subs, s.as.class_def.subs_cap * sizeof(SubClassDef));
+                        }
+                        s.as.class_def.subs[s.as.class_def.subs_len].name = subn;
+                        s.as.class_def.subs[s.as.class_def.subs_len].body = sp.body;
+                        s.as.class_def.subs_len++;
+                        k = (size_t)send + 3;
+                    }
+                    stmt_push(&p.body, s);
+                    free(init);
+                    free(subs);
+                    i = (size_t)aft + 2;
                     continue;
                 }
-                free(inside);
+            } else if (src[j] == '(') {
+                char *pe = strchr(src + j, ')');
+                if (pe && pe[1] == '>' && pe[2] == ']') {
+                    int after = banan_skip_ws(src, (int)(pe - src) + 3, (int)n, line_counter);
+                    if (strncmp(src + after, "@#{", 3) != 0) {
+                        char *ref = substr_dup(src, (size_t)j + 1, (size_t)(pe - src));
+                        char *dot = strchr(ref, '.');
+                        Stmt s = {.type = STMT_CLASS_CALL};
+                        if (dot) {
+                            *dot = 0;
+                            s.as.class_call.class_name = xstrdup(ref);
+                            s.as.class_call.sub_name = xstrdup(dot + 1);
+                        } else {
+                            s.as.class_call.class_name = xstrdup(ref);
+                            s.as.class_call.sub_name = NULL;
+                        }
+                        free(ref);
+                        stmt_push(&p.body, s);
+                        i = (size_t)(pe - src) + 3;
+                        continue;
+                    }
+                }
             }
         }
 
-        // 5. Blocketablering ([Banan] { ... } eller Banan( [Banan] { ... } )) — whitespace-insensitive
+        // 5. Blocken [Banan] &{ }& (deklarationer), [Banan] +{ }+ (utskrifter), [Banan] @{ }@ (satser)
         if (strncmp(src + i, "[Banan]", 7) == 0) {
             int jb = banan_skip_ws(src, (int)i + 7, (int)n, line_counter);
-            if (jb < (int)n && src[jb] == '{') {
-                int r = find_matching(src, jb, '{', '}');
-                if (r < 0) {
+            char kind = (jb < (int)n) ? src[jb] : 0;
+            if ((kind == '&' || kind == '+' || kind == '@') && jb + 1 < (int)n && src[jb + 1] == '{') {
+                int bend = find_matching(src, jb + 1, '{', '}');
+                if (bend < 0 || bend + 1 >= (int)n || src[bend + 1] != kind) {
                     char err_buf[256];
-                    snprintf(err_buf, sizeof(err_buf), "[ParseError] Missing closing curly brace for [Banan] block statement at line %d", *line_counter);
+                    snprintf(err_buf, sizeof(err_buf), "[ParseError] Block %c{ ... }%c is missing its closer at line %d", kind, kind, *line_counter);
                     *err = xstrdup(err_buf);
                     return p;
                 }
-                char *decls = substr_dup(src, (size_t)jb + 1, (size_t)r);
-                Stmt s = {.type = STMT_DECL_BLOCK};
-                parse_decls_into(&s.as.decl_block, decls);
-                stmt_push(&p.body, s);
-                free(decls);
-                i = (size_t)r + 1;
+                if (kind == '&') {
+                    char *raw = substr_dup(src, (size_t)jb + 2, (size_t)bend);
+                    char *decls = strip_terminators_dup(raw);
+                    free(raw);
+                    Stmt s = {.type = STMT_DECL_BLOCK};
+                    parse_decls_into(&s.as.decl_block, decls);
+                    stmt_push(&p.body, s);
+                    free(decls);
+                } else if (kind == '+') {
+                    char *content = substr_dup(src, (size_t)jb + 2, (size_t)bend);
+                    push_paragraph_prints(&p.body, content);
+                    free(content);
+                } else {
+                    char *content = substr_dup(src, (size_t)jb + 2, (size_t)bend);
+                    int sub_lines = *line_counter;
+                    Program sub = parse_block(content, &sub_lines, err);
+                    free(content);
+                    if (*err) return p;
+                    for (size_t k = 0; k < sub.body.len; k++) stmt_push(&p.body, sub.body.items[k]);
+                    free(sub.body.items);
+                }
+                i = (size_t)bend + 2;
                 continue;
             }
         }
@@ -524,123 +594,62 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             continue;
         }
 
-        // 6. Loopar (BananFor / BananWhile)
-        if (strncmp(src + i, "BananFor(", 9) == 0 || strncmp(src + i, "BananWhile(", 11) == 0) {
-            bool is_for = (src[i + 5] == 'F');
-            size_t off = is_for ? 8 : 10;
-            int lp = (int)i + (int)off;
+        // 6. Loop: Banan[$$<Banan{Banan}>$$](raknare &= grans) #@{ kropp }@#
+        if (strncmp(src + i, "Banan[$$<Banan{Banan}>$$]", 25) == 0) {
+            int lp = banan_skip_ws(src, (int)i + 25, (int)n, line_counter);
+            if (src[lp] != '(') {
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Expected (counter) header after Banan[$$<Banan{Banan}>$$] at line %d", *line_counter);
+                *err = xstrdup(err_buf);
+                return p;
+            }
             int rp = find_matching(src, lp, '(', ')');
-            if (rp < 0) { 
+            if (rp < 0) {
                 char err_buf[256];
                 snprintf(err_buf, sizeof(err_buf), "[ParseError] Invalid loop condition bounds definition at line %d", *line_counter);
-                *err = xstrdup(err_buf); 
-                return p; 
+                *err = xstrdup(err_buf);
+                return p;
+            }
+            int bo = banan_skip_ws(src, rp + 1, (int)n, line_counter);
+            if (strncmp(src + bo, "#@{", 3) != 0) {
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Expected #@{ loop body opener at line %d", *line_counter);
+                *err = xstrdup(err_buf);
+                return p;
+            }
+            int rb = bo + 2;
+            int rbend = find_matching(src, rb, '{', '}');
+            if (rbend < 0 || strncmp(src + rbend + 1, "@#", 2) != 0) {
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Loop body missing }@# closer at line %d", *line_counter);
+                *err = xstrdup(err_buf);
+                return p;
             }
             char *cond = substr_dup(src, (size_t)lp + 1, (size_t)rp);
-            while (rp < (int)n && src[rp] != '{') rp++;
-            int rb = find_matching(src, rp, '{', '}');
-            if (rb < 0) { 
-                free(cond); 
-                char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Loop code body wrapper block missing closing curly brace at line %d", *line_counter);
-                *err = xstrdup(err_buf); 
-                return p; 
-            }
-            char *loop_body = substr_dup(src, (size_t)rp + 1, (size_t)rb);
-            Stmt s = {.type = is_for ? STMT_FOR : STMT_WHILE};
+            Stmt s = {.type = STMT_FOR};
             s.as.loop.exact = strstr(cond, "&=") != NULL;
             if (strstr(cond, "Banan[1]")) { s.as.loop.count.type = EXPR_BOOL; s.as.loop.count.b = true; }
             else if (strstr(cond, "Banan[0]")) { s.as.loop.count.type = EXPR_BOOL; s.as.loop.count.b = false; }
             else {
                 char *lhs = trim_dup(cond);
                 char *op = strstr(lhs, s.as.loop.exact ? "&=" : "<=");
-                if (op) *op = '\0';
-                s.as.loop.count = parse_rhs_expr(lhs);
+                if (op) *op = 0;
+                char *lhs2 = trim_dup(lhs);
                 free(lhs);
+                s.as.loop.count = parse_rhs_expr(lhs2);
+                free(lhs2);
             }
             {
+                char *loop_body = substr_dup(src, (size_t)rb + 1, (size_t)rbend);
                 int sub_lines = *line_counter;
                 Program pb = parse_block(loop_body, &sub_lines, err);
-                if (*err) { free(loop_body); free(cond); return p; }
+                free(loop_body);
+                if (*err) { free(cond); return p; }
                 s.as.loop.body = pb.body;
             }
             stmt_push(&p.body, s);
-            free(loop_body);
             free(cond);
-            i = (size_t)rb + 1;
-            continue;
-        }
-
-        // 7. Klasser (BananClass)
-        if (strncmp(src + i, "BananClass(", 11) == 0) {
-            int lp = (int)i + 10;
-            int rp = find_matching(src, lp, '(', ')');
-            if (rp < 0) { 
-                char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Failed to resolve target class identification at line %d", *line_counter);
-                *err = xstrdup(err_buf); 
-                return p; 
-            }
-            char *name = trim_dup(substr_dup(src, (size_t)lp + 1, (size_t)rp));
-            while (rp < (int)n && src[rp] != '{') rp++;
-            int r1 = find_matching(src, rp, '{', '}');
-            if (r1 < 0) { 
-                free(name); 
-                char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Broken class property definition block initialization at line %d", *line_counter);
-                *err = xstrdup(err_buf); 
-                return p; 
-            }
-            int p2 = r1 + 1;
-            while (src[p2] && isspace((unsigned char)src[p2])) p2++;
-            if (src[p2] != '(') { 
-                free(name); 
-                char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Expected function array implementation context block for class at line %d", *line_counter);
-                *err = xstrdup(err_buf); 
-                return p; 
-            }
-            int r2 = find_matching(src, p2, '(', ')');
-            if (r2 < 0) { 
-                free(name); 
-                char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Missing closing token for class virtual functions index at line %d", *line_counter);
-                *err = xstrdup(err_buf); 
-                return p; 
-            }
-            char *init = substr_dup(src, (size_t)rp + 1, (size_t)r1);
-            char *subs = substr_dup(src, (size_t)p2 + 1, (size_t)r2);
-            Stmt s = {.type = STMT_CLASS};
-            s.as.class_def.name = name;
-            parse_decls_into(&s.as.class_def.init_body, init);
-            for (size_t k = 0; k < strlen(subs);) {
-                char *m = strstr(subs + k, "[Banan{Class(");
-                if (!m) break;
-                char *np = m + 13;
-                char *nend = strchr(np, ')');
-                char *lb = nend ? strchr(nend, '{') : NULL;
-                if (!nend || !lb) break;
-                int rb2 = find_matching(subs, (int)(lb - subs), '{', '}');
-                if (rb2 < 0) break;
-                char *subn = substr_dup(subs, (size_t)(np - subs), (size_t)(nend - subs));
-                char *subb = substr_dup(subs, (size_t)(lb - subs) + 1, (size_t)rb2);
-                int sub_cls_lines = *line_counter;
-                Program sp = parse_block(subb, &sub_cls_lines, err);
-                free(subb);
-                if (*err) { free(init); free(subs); return p; }
-                if (s.as.class_def.subs_len == s.as.class_def.subs_cap) {
-                    s.as.class_def.subs_cap = s.as.class_def.subs_cap ? s.as.class_def.subs_cap * 2 : 4;
-                    s.as.class_def.subs = realloc(s.as.class_def.subs, s.as.class_def.subs_cap * sizeof(SubClassDef));
-                }
-                s.as.class_def.subs[s.as.class_def.subs_len].name = subn;
-                s.as.class_def.subs[s.as.class_def.subs_len].body = sp.body;
-                s.as.class_def.subs_len++;
-                k = (size_t)rb2 + 1;
-            }
-            stmt_push(&p.body, s);
-            free(init);
-            free(subs);
-            i = (size_t)r2 + 1;
+            i = (size_t)rbend + 3;
             continue;
         }
 
