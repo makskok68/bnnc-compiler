@@ -68,7 +68,10 @@ typedef enum {
     STMT_CLASS_CALL,
     STMT_FOR,
     STMT_WHILE,
-    STMT_IF // Добавлено
+    STMT_IF, // Добавлено
+    STMT_SUPER,
+    STMT_PRINT_BLOCK,
+    STMT_STMT_BLOCK
 } StmtType;
 
 typedef struct {
@@ -113,6 +116,7 @@ struct Stmt {
         Expr print_expr;
         VarDecl var_decl;
         StmtList decl_block;
+        StmtList body;
         LibImport lib_import;
         ClassDef class_def;
         struct { char *class_name; char *sub_name; } class_call;

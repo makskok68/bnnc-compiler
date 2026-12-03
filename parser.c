@@ -794,17 +794,22 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                     free(decls);
                 } else if (kind == '+') {
                     char *content = substr_dup(src, (size_t)jb + 2, (size_t)bend);
-                    push_paragraph_prints(&p.body, content, init_line, err);
+                    Program tp = {0};
+                    push_paragraph_prints(&tp.body, content, init_line, err);
                     free(content);
-                    if (*err) return p;
+                    if (*err) { free(tp.body.items); return p; }
+                    Stmt ps = {.type = STMT_PRINT_BLOCK};
+                    ps.as.body = tp.body;
+                    stmt_push(&p.body, ps);
                 } else {
                     char *content = substr_dup(src, (size_t)jb + 2, (size_t)bend);
                     int sub_lines = *line_counter;
                     Program sub = parse_block(content, &sub_lines, err);
                     free(content);
                     if (*err) return p;
-                    for (size_t k = 0; k < sub.body.len; k++) stmt_push(&p.body, sub.body.items[k]);
-                    free(sub.body.items);
+                    Stmt bs = {.type = STMT_STMT_BLOCK};
+                    bs.as.body = sub.body;
+                    stmt_push(&p.body, bs);
                 }
                 *line_counter = line_at_offset(src, i, line0, (size_t)bend + 2);
                 i = (size_t)bend + 2;
@@ -827,8 +832,9 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             Program sub = parse_block(content, &sub_lines, err);
             free(content);
             if (*err) return p;
-            for (size_t k = 0; k < sub.body.len; k++) stmt_push(&p.body, sub.body.items[k]);
-            free(sub.body.items);
+            Stmt bs = {.type = STMT_STMT_BLOCK};
+            bs.as.body = sub.body;
+            stmt_push(&p.body, bs);
             *line_counter = line_at_offset(src, i, line0, (size_t)bend + 2);
             i = (size_t)bend + 2;
             continue;
@@ -849,8 +855,9 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             Program sub = parse_block(inside, &sub_lines, err);
             free(inside);
             if (*err) return p;
-            for (size_t k = 0; k < sub.body.len; k++) stmt_push(&p.body, sub.body.items[k]);
-            free(sub.body.items);
+            Stmt fs = {.type = STMT_SUPER};
+            fs.as.body = sub.body;
+            stmt_push(&p.body, fs);
             *line_counter = line_at_offset(src, i, line0, (size_t)r + 1);
             i = (size_t)r + 1;
             continue;
@@ -1015,6 +1022,18 @@ static void print_stmt(const Stmt *s, int depth) {
             printf("DeclBlock\n");
             for (size_t i = 0; i < s->as.decl_block.len; i++) print_stmt(&s->as.decl_block.items[i], depth + 1);
             break;
+        case STMT_SUPER:
+            printf("SuperBlock\n");
+            for (size_t i = 0; i < s->as.body.len; i++) print_stmt(&s->as.body.items[i], depth + 1);
+            break;
+        case STMT_PRINT_BLOCK:
+            printf("PrintBlock\n");
+            for (size_t i = 0; i < s->as.body.len; i++) print_stmt(&s->as.body.items[i], depth + 1);
+            break;
+        case STMT_STMT_BLOCK:
+            printf("StmtBlock\n");
+            for (size_t i = 0; i < s->as.body.len; i++) print_stmt(&s->as.body.items[i], depth + 1);
+            break;
         case STMT_IMPORT: printf("Import %s :: %s\n", s->as.lib_import.path, s->as.lib_import.class_name); break;
         case STMT_IF:
             printf("If "); print_expr(&s->as.if_stmt.condition); printf("\n");
@@ -1072,6 +1091,12 @@ static void free_stmt(Stmt *s) {
         case STMT_DECL_BLOCK:
             for (size_t i = 0; i < s->as.decl_block.len; i++) free_stmt(&s->as.decl_block.items[i]);
             free(s->as.decl_block.items);
+            break;
+        case STMT_SUPER:
+        case STMT_PRINT_BLOCK:
+        case STMT_STMT_BLOCK:
+            for (size_t i = 0; i < s->as.body.len; i++) free_stmt(&s->as.body.items[i]);
+            free(s->as.body.items);
             break;
         case STMT_IMPORT: free(s->as.lib_import.path); free(s->as.lib_import.class_name); break;
         case STMT_IF:

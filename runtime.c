@@ -443,6 +443,11 @@ static int exec_stmt(Runtime *rt, Env *env, const Stmt *s, char **err) {
         case STMT_DECL_BLOCK:
             for (size_t i = 0; i < s->as.decl_block.len; i++) if (exec_stmt(rt, env, &s->as.decl_block.items[i], err) != 0) return -1;
             return 0;
+        case STMT_SUPER:
+        case STMT_PRINT_BLOCK:
+        case STMT_STMT_BLOCK:
+            for (size_t i = 0; i < s->as.body.len; i++) if (exec_stmt(rt, env, &s->as.body.items[i], err) != 0) return -1;
+            return 0;
         case STMT_IMPORT:
             return import_lib(rt, s->as.lib_import.path, s->as.lib_import.class_name, err);
         case STMT_CLASS: {
