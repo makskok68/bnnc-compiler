@@ -412,7 +412,7 @@ static void parse_decls_into(StmtList *out, const char *block, int start_line, c
                 }
 
                 if (strstr(rhs, "Banan{") && strchr(rhs, '=')) {
-                    *err = format_parse_error(line, rhs, "Perhaps you meant one declaration per line: Banan{Имя} = значение#$");
+                    *err = format_parse_error(line, rhs, "Perhaps you meant one declaration per line: Banan{...} = ...#$ &__ <-- Your name and value __$");
                     free(rhs); free(t);
                     return;
                 }
@@ -421,7 +421,7 @@ static void parse_decls_into(StmtList *out, const char *block, int start_line, c
                 s.as.var_decl.name = name;
                 s.as.var_decl.value = parse_rhs_expr(rhs);
                 if (s.as.var_decl.value.type == EXPR_ERROR) {
-                    *err = format_parse_error(line, rhs, "Perhaps you meant a computable expression, e.g. [Banan<Banan{2}>]\"7/2\"");
+                    *err = format_parse_error(line, rhs, "Perhaps you meant [Banan<Banan{2}>]\"...\" &__ <-- Your expression __$");
                     free(rhs); free(t);
                     return;
                 }
@@ -442,7 +442,7 @@ static void parse_decls_into(StmtList *out, const char *block, int start_line, c
                     banan_m_hint(hint, sizeof(hint), t);
                     needle = "[BananM]";
                 } else {
-                    snprintf(hint, sizeof(hint), "Perhaps you meant Banan{Имя} = значение#$");
+                    snprintf(hint, sizeof(hint), "Perhaps you meant Banan{...} = ...#$ &__ <-- Your name and value __$");
                 }
                 *err = format_parse_error(line, needle, hint);
                 free(t);
@@ -486,7 +486,7 @@ static int push_paragraph_prints(StmtList *out, const char *content, int start_l
             tok[tl] = '\0';
             const char *needle = tok;
             if (strncmp(tok, "Banan(", 6) == 0) needle = tok + 5;
-            *err = format_parse_error(line, needle, "Perhaps you meant Banan{текст}$");
+            *err = format_parse_error(line, needle, "Perhaps you meant Banan{...}$ &__ <-- Your text __$");
             return count;
         }
         char *close = NULL;
@@ -495,7 +495,7 @@ static int push_paragraph_prints(StmtList *out, const char *content, int start_l
             if (*q == '}') { close = q; break; }
         }
         if (!close) {
-            *err = format_parse_error(line, "Banan{", "Perhaps you meant Banan{текст}$");
+            *err = format_parse_error(line, "Banan{", "Perhaps you meant Banan{...}$ &__ <-- Your text __$");
             return count;
         }
         char *inner = substr_dup(content, i + 6, (size_t)(close - content));
