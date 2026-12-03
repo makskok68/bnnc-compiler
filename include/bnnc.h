@@ -39,7 +39,8 @@ typedef enum {
     EXPR_LITERAL,
     EXPR_BOOL,
     EXPR_VAR,
-    EXPR_FSTRING
+    EXPR_FSTRING,
+    EXPR_ERROR
 } ExprType;
 
 typedef struct Expr {

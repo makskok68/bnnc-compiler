@@ -185,9 +185,9 @@ static int parse_math_expr(const char **p, long *out) {
 static char *eval_math_dup(const char *s) {
     const char *p = s;
     long v = 0;
-    if (!parse_math_expr(&p, &v)) return xstrdup(s);
+    if (!parse_math_expr(&p, &v)) return NULL;
     skip_ws(&p);
-    if (*p != '\0') return xstrdup(s);
+    if (*p != '\0') return NULL;
 
     char buf[32];
     snprintf(buf, sizeof(buf), "%ld", v);
@@ -230,8 +230,9 @@ static Expr parse_rhs_expr(const char *rhs) {
                     e = parse_banan_brace_expr(math_wrapped);
                     free(math_wrapped);
                 } else {
-                    e.type = EXPR_LITERAL;
-                    e.literal = eval_math_dup(expr);
+                    char *mv = eval_math_dup(expr);
+                    if (mv) { e.type = EXPR_LITERAL; e.literal = mv; }
+                    else e.type = EXPR_ERROR;
                 }
                 free(expr);
                 free(t);
@@ -322,36 +323,141 @@ static Expr parse_condition_expr(const char *cond) {
     return e;
 }
 
-static void parse_decls_into(StmtList *out, const char *block) {
-    char *tmp = xstrdup(block);
-    for (char *ln = strtok(tmp, "\n"); ln; ln = strtok(NULL, "\n")) {
-        char *t = trim_dup(ln);
-        if (!*t) { free(t); continue; }
+static const char *g_src = NULL;
 
-        // Annars hantera som vanlig variabeldeklaration
-        char *l = strstr(t, "Banan{");
-        char *r = l ? strchr(l + 6, '}') : NULL;
-        char *eq = strchr(t, '=');
+static char *source_line_dup(int line_no) {
+    if (!g_src || line_no < 1) return xstrdup("");
+    int ln = 1;
+    const char *q = g_src;
+    while (*q && ln < line_no) {
+        if (*q == '\n') ln++;
+        q++;
+    }
+    const char *e = strchr(q, '\n');
+    size_t len = e ? (size_t)(e - q) : strlen(q);
+    char *out = malloc(len + 1);
+    memcpy(out, q, len);
+    out[len] = '\0';
+    return out;
+}
 
-        if (l && r && eq && eq > r) {
-            char *name = substr_dup(l, 6, (size_t)(r - l));
-            char *rhs = trim_dup(eq + 1);
-            
-            // Städa bort eventuella hängande parenteser om blocket stängdes slarvigt
-            size_t rhs_len = strlen(rhs);
-            if (rhs_len > 0 && rhs[rhs_len - 1] == ')') {
-                rhs[rhs_len - 1] = '\0';
+static int line_at_offset(const char *src, size_t from, int from_line, size_t to) {
+    int ln = from_line;
+    for (size_t k = from; k < to && src[k]; k++) {
+        if (src[k] == '\n') ln++;
+    }
+    return ln;
+}
+
+static void banan_m_hint(char *hint, size_t cap, const char *tok) {
+    const char *m = strstr(tok, "[BananM]");
+    if (m) {
+        char fixed[192];
+        snprintf(fixed, sizeof(fixed), "%.*s[Banan<Banan{2}>]%s", (int)(m - tok), tok, m + 8);
+        snprintf(hint, cap, "Unknown tag, perhaps you meant %s", fixed);
+    } else {
+        snprintf(hint, cap, "Unknown tag, perhaps you meant [Banan<Banan{2}>]\"...\"");
+    }
+}
+
+static char *format_parse_error(int line_no, const char *needle, const char *hint) {
+    char *line_text = source_line_dup(line_no);
+    char num[16];
+    snprintf(num, sizeof(num), "%d", line_no);
+    size_t pfx = strlen(num) + 2;
+    const char *hit = line_text ? strstr(line_text, needle) : NULL;
+    int col = hit ? (int)(hit - line_text) : -1;
+    size_t clen = 0;
+    if (col < 0) { col = 0; clen = strlen(line_text); }
+    else clen = strlen(needle);
+    size_t cap = pfx + 2 * strlen(line_text) + clen + strlen(hint) + 64;
+    char *out = malloc(cap);
+    size_t o = (size_t)snprintf(out, cap, "[Banan]: Parse error, in\n%s: %s\n", num, line_text);
+    for (size_t k = 0; k < pfx + (size_t)col; k++) out[o++] = ' ';
+    for (size_t k = 0; k < clen; k++) out[o++] = '^';
+    out[o++] = '\n';
+    snprintf(out + o, cap - o, "%s", hint);
+    free(line_text);
+    return out;
+}
+
+static void parse_decls_into(StmtList *out, const char *block, int start_line, char **err) {
+    int line = start_line;
+    const char *q = block;
+    while (*q && isspace((unsigned char)*q)) {
+        if (*q == '\n') line++;
+        q++;
+    }
+    const char *ln = q;
+    while (*ln) {
+        const char *eol = strchr(ln, '\n');
+        size_t len = eol ? (size_t)(eol - ln) : strlen(ln);
+        char *raw = malloc(len + 1);
+        memcpy(raw, ln, len);
+        raw[len] = '\0';
+        char *t = trim_dup(raw);
+        free(raw);
+        if (*t) {
+            char *l = strstr(t, "Banan{");
+            char *r = l ? strchr(l + 6, '}') : NULL;
+            char *eq = strchr(t, '=');
+
+            if (l && r && eq && eq > r) {
+                char *name = substr_dup(l, 6, (size_t)(r - l));
+                char *rhs = trim_dup(eq + 1);
+
+                size_t rhs_len = strlen(rhs);
+                if (rhs_len > 0 && rhs[rhs_len - 1] == ')') {
+                    rhs[rhs_len - 1] = '\0';
+                }
+
+                if (strstr(rhs, "Banan{") && strchr(rhs, '=')) {
+                    *err = format_parse_error(line, rhs, "Perhaps you meant one declaration per line: Banan{Имя} = значение#$");
+                    free(rhs); free(t);
+                    return;
+                }
+
+                Stmt s = {.type = STMT_VAR_DECL};
+                s.as.var_decl.name = name;
+                s.as.var_decl.value = parse_rhs_expr(rhs);
+                if (s.as.var_decl.value.type == EXPR_ERROR) {
+                    *err = format_parse_error(line, rhs, "Perhaps you meant a computable expression, e.g. [Banan<Banan{2}>]\"7/2\"");
+                    free(rhs); free(t);
+                    return;
+                }
+                if (s.as.var_decl.value.type == EXPR_LITERAL && s.as.var_decl.value.literal &&
+                    s.as.var_decl.value.literal[0] == '[') {
+                    char hint[256];
+                    banan_m_hint(hint, sizeof(hint), s.as.var_decl.value.literal);
+                    *err = format_parse_error(line, "[Banan", hint);
+                    free(rhs); free(t);
+                    return;
+                }
+                stmt_push(out, s);
+                free(rhs);
+            } else {
+                char hint[256];
+                const char *needle = t;
+                if (strstr(t, "[BananM]")) {
+                    banan_m_hint(hint, sizeof(hint), t);
+                    needle = "[BananM]";
+                } else {
+                    snprintf(hint, sizeof(hint), "Perhaps you meant Banan{Имя} = значение#$");
+                }
+                *err = format_parse_error(line, needle, hint);
+                free(t);
+                return;
             }
-
-            Stmt s = {.type = STMT_VAR_DECL};
-            s.as.var_decl.name = name;
-            s.as.var_decl.value = parse_rhs_expr(rhs);
-            stmt_push(out, s);
-            free(rhs);
         }
         free(t);
+        if (!eol) break;
+        ln = eol + 1;
+        line++;
+        while (*ln && isspace((unsigned char)*ln)) {
+            if (*ln == '\n') line++;
+            ln++;
+        }
     }
-    free(tmp);
 }
 
 static int banan_skip_ws(const char *src, int j, int n, int *line_counter) {
@@ -362,20 +468,37 @@ static int banan_skip_ws(const char *src, int j, int n, int *line_counter) {
     return j;
 }
 
-static int push_paragraph_prints(StmtList *out, const char *content) {
+static int push_paragraph_prints(StmtList *out, const char *content, int start_line, char **err) {
     int count = 0;
+    int line = start_line;
     size_t i = 0, n = strlen(content);
-    while (i < n) {
-        char *m = strstr(content + i, "Banan{");
-        if (!m) break;
-        size_t start = (size_t)(m - content);
+    for (;;) {
+        while (i < n && (isspace((unsigned char)content[i]) || content[i] == '$')) {
+            if (content[i] == '\n') line++;
+            i++;
+        }
+        if (i >= n) break;
+        if (strncmp(content + i, "Banan{", 6) != 0) {
+            size_t tl = 0;
+            while (i + tl < n && content[i + tl] != '\n' && tl < 60) tl++;
+            char tok[64];
+            memcpy(tok, content + i, tl);
+            tok[tl] = '\0';
+            const char *needle = tok;
+            if (strncmp(tok, "Banan(", 6) == 0) needle = tok + 5;
+            *err = format_parse_error(line, needle, "Perhaps you meant Banan{текст}$");
+            return count;
+        }
         char *close = NULL;
-        for (char *q = m + 6; *q; q++) {
+        for (char *q = (char *)content + i + 6; *q; q++) {
             if (*q == '\\') { if (!q[1]) break; q++; continue; }
             if (*q == '}') { close = q; break; }
         }
-        if (!close) break;
-        char *inner = substr_dup(content, start + 6, (size_t)(close - content));
+        if (!close) {
+            *err = format_parse_error(line, "Banan{", "Perhaps you meant Banan{текст}$");
+            return count;
+        }
+        char *inner = substr_dup(content, i + 6, (size_t)(close - content));
         Stmt s = {.type = STMT_PRINT};
         s.as.print_expr = parse_banan_brace_expr(inner);
         free(inner);
@@ -431,6 +554,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
 
         // 2. If (:2) i While (:3): Banan[$$<Banan{Banan:N}>$$](cond) #@{ }##( )#@  eller  #@{ }@#
         if (strncmp(src + i, "Banan[$$<Banan{Banan:2}>$$]", 27) == 0 || strncmp(src + i, "Banan[$$<Banan{Banan:3}>$$]", 27) == 0) {
+            int line0 = *line_counter;
             bool is_if = (src[i + 21] == '2');
             int lp = banan_skip_ws(src, (int)i + 27, (int)n, line_counter);
             if (src[lp] != '(') {
@@ -465,8 +589,9 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             char *then_src = substr_dup(src, (size_t)rb + 1, (size_t)rbend);
             char *else_src = NULL;
             int next_i = -1;
+            int po = -1;
             if (strncmp(src + rbend + 1, "##", 2) == 0) {
-                int po = banan_skip_ws(src, rbend + 3, (int)n, line_counter);
+                po = banan_skip_ws(src, rbend + 3, (int)n, line_counter);
                 int pe = (po < (int)n && src[po] == '(') ? find_matching(src, po, '(', ')') : -1;
                 int af = (pe >= 0) ? banan_skip_ws(src, pe + 1, (int)n, line_counter) : -1;
                 if (pe < 0 || af < 0 || strncmp(src + af, "@#", 2) != 0) {
@@ -490,12 +615,12 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             if (is_if) {
                 Stmt s = {.type = STMT_IF};
                 s.as.if_stmt.condition = parse_condition_expr(cond);
-                int sub_lines = *line_counter;
+                int sub_lines = line_at_offset(src, i, line0, (size_t)rb + 1);
                 Program pt = parse_block(then_src, &sub_lines, err);
                 if (*err) { free(cond); free(then_src); free(else_src); return p; }
                 s.as.if_stmt.then_body = pt.body;
                 if (else_src) {
-                    int sub_lines2 = *line_counter;
+                    int sub_lines2 = line_at_offset(src, i, line0, (size_t)po + 1);
                     Program pe2 = parse_block(else_src, &sub_lines2, err);
                     if (*err) { free(cond); free(then_src); free(else_src); return p; }
                     s.as.if_stmt.else_body = pe2.body;
@@ -505,7 +630,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                 Stmt s = {.type = STMT_WHILE};
                 s.as.loop.count = parse_condition_expr(cond);
                 s.as.loop.exact = false;
-                int sub_lines = *line_counter;
+                int sub_lines = line_at_offset(src, i, line0, (size_t)rb + 1);
                 Program pb = parse_block(then_src, &sub_lines, err);
                 if (*err) { free(cond); free(then_src); free(else_src); return p; }
                 s.as.loop.body = pb.body;
@@ -514,12 +639,14 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             free(cond);
             free(then_src);
             free(else_src);
+            *line_counter = line_at_offset(src, i, line0, (size_t)next_i);
             i = (size_t)next_i;
             continue;
         }
 
         // 3. Klasser och anrop: [Banan<Banan{1}>] += (Name) @#{ }##( )#@  /  [Banan<Banan{1}(X.Y)>]
         if (strncmp(src + i, "[Banan<Banan{1}", 15) == 0) {
+            int line0 = *line_counter;
             int j = (int)i + 15;
             if (src[j] == '>') {
                 int kb = banan_skip_ws(src, j + 2, (int)n, line_counter);
@@ -579,7 +706,8 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                     char *subs = substr_dup(src, (size_t)spo + 1, (size_t)spe);
                     Stmt s = {.type = STMT_CLASS};
                     s.as.class_def.name = name;
-                    parse_decls_into(&s.as.class_def.init_body, init);
+                    parse_decls_into(&s.as.class_def.init_body, init, line_at_offset(src, i, line0, (size_t)brace + 2), err);
+                    if (*err) { free(init); free(subs); return p; }
                     for (size_t k = 0; k < strlen(subs);) {
                         char *m = strstr(subs + k, "[Banan<Banan{1}(");
                         if (!m) break;
@@ -594,7 +722,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                         if (send < 0 || strncmp(subs + send + 1, "##", 2) != 0) break;
                         char *subn = substr_dup(subs, (size_t)(np - subs), (size_t)(nend - subs));
                         char *subb = substr_dup(subs, (size_t)sb + 1, (size_t)send);
-                        int sub_cls_lines = *line_counter;
+                        int sub_cls_lines = line_at_offset(src, i, line0, (size_t)spo + 1 + (size_t)(lb - subs));
                         Program sp = parse_block(subb, &sub_cls_lines, err);
                         free(subb);
                         if (*err) { free(subn); free(init); free(subs); return p; }
@@ -610,12 +738,14 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                     stmt_push(&p.body, s);
                     free(init);
                     free(subs);
+                    *line_counter = line_at_offset(src, i, line0, (size_t)aft + 2);
                     i = (size_t)aft + 2;
                     continue;
                 }
             } else if (src[j] == '(') {
                 char *pe = strchr(src + j, ')');
                 if (pe && pe[1] == '>' && pe[2] == ']') {
+                    int line_in = *line_counter;
                     int after = banan_skip_ws(src, (int)(pe - src) + 3, (int)n, line_counter);
                     if (strncmp(src + after, "@#{", 3) != 0) {
                         char *ref = substr_dup(src, (size_t)j + 1, (size_t)(pe - src));
@@ -631,15 +761,17 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                         }
                         free(ref);
                         stmt_push(&p.body, s);
-                        i = (size_t)(pe - src) + 3;
+                        i = (after >= 0) ? (size_t)after : n;
                         continue;
                     }
+                    *line_counter = line_in;
                 }
             }
         }
 
         // 5. Blocken [Banan] &{ }& (deklarationer), [Banan] +{ }+ (utskrifter), [Banan] @{ }@ (satser)
         if (strncmp(src + i, "[Banan]", 7) == 0) {
+            int line0 = *line_counter;
             int jb = banan_skip_ws(src, (int)i + 7, (int)n, line_counter);
             char kind = (jb < (int)n) ? src[jb] : 0;
             if ((kind == '&' || kind == '+' || kind == '@') && jb + 1 < (int)n && src[jb + 1] == '{') {
@@ -650,18 +782,21 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                     *err = xstrdup(err_buf);
                     return p;
                 }
+                int init_line = line_at_offset(src, i, line0, (size_t)jb + 2);
                 if (kind == '&') {
                     char *raw = substr_dup(src, (size_t)jb + 2, (size_t)bend);
                     char *decls = strip_terminators_dup(raw);
                     free(raw);
                     Stmt s = {.type = STMT_DECL_BLOCK};
-                    parse_decls_into(&s.as.decl_block, decls);
+                    parse_decls_into(&s.as.decl_block, decls, init_line, err);
+                    if (*err) { free(decls); return p; }
                     stmt_push(&p.body, s);
                     free(decls);
                 } else if (kind == '+') {
                     char *content = substr_dup(src, (size_t)jb + 2, (size_t)bend);
-                    push_paragraph_prints(&p.body, content);
+                    push_paragraph_prints(&p.body, content, init_line, err);
                     free(content);
+                    if (*err) return p;
                 } else {
                     char *content = substr_dup(src, (size_t)jb + 2, (size_t)bend);
                     int sub_lines = *line_counter;
@@ -671,6 +806,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                     for (size_t k = 0; k < sub.body.len; k++) stmt_push(&p.body, sub.body.items[k]);
                     free(sub.body.items);
                 }
+                *line_counter = line_at_offset(src, i, line0, (size_t)bend + 2);
                 i = (size_t)bend + 2;
                 continue;
             }
@@ -678,6 +814,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
 
         // 5b. Naket @{ }@ (utan [Banan]-prefix)
         if (src[i] == '@' && src[i + 1] == '{') {
+            int line0 = *line_counter;
             int bend = find_matching(src, (int)i + 1, '{', '}');
             if (bend < 0 || bend + 1 >= (int)n || src[bend + 1] != '@') {
                 char err_buf[256];
@@ -692,11 +829,13 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             if (*err) return p;
             for (size_t k = 0; k < sub.body.len; k++) stmt_push(&p.body, sub.body.items[k]);
             free(sub.body.items);
+            *line_counter = line_at_offset(src, i, line0, (size_t)bend + 2);
             i = (size_t)bend + 2;
             continue;
         }
 
         if (strncmp(src + i, "Banan(", 6) == 0) {
+            int line0 = *line_counter;
             int l = (int)i + 5;
             int r = find_matching(src, l, '(', ')');
             if (r < 0) { 
@@ -712,12 +851,14 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             if (*err) return p;
             for (size_t k = 0; k < sub.body.len; k++) stmt_push(&p.body, sub.body.items[k]);
             free(sub.body.items);
+            *line_counter = line_at_offset(src, i, line0, (size_t)r + 1);
             i = (size_t)r + 1;
             continue;
         }
 
         // 6. Loop: Banan[$$<Banan{Banan}>$$](raknare &= grans) #@{ kropp }@#
         if (strncmp(src + i, "Banan[$$<Banan{Banan}>$$]", 25) == 0) {
+            int line0 = *line_counter;
             int lp = banan_skip_ws(src, (int)i + 25, (int)n, line_counter);
             if (src[lp] != '(') {
                 char err_buf[256];
@@ -759,11 +900,17 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                 char *lhs2 = trim_dup(lhs);
                 free(lhs);
                 s.as.loop.count = parse_rhs_expr(lhs2);
+                if (s.as.loop.count.type == EXPR_ERROR) {
+                    *err = format_parse_error(line_at_offset(src, i, line0, (size_t)lp + 1), lhs2, "Perhaps you meant a computable loop count");
+                    free(lhs2);
+                    free(cond);
+                    return p;
+                }
                 free(lhs2);
             }
             {
                 char *loop_body = substr_dup(src, (size_t)rb + 1, (size_t)rbend);
-                int sub_lines = *line_counter;
+                int sub_lines = line_at_offset(src, i, line0, (size_t)rb + 1);
                 Program pb = parse_block(loop_body, &sub_lines, err);
                 free(loop_body);
                 if (*err) { free(cond); return p; }
@@ -771,35 +918,29 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             }
             stmt_push(&p.body, s);
             free(cond);
+            *line_counter = line_at_offset(src, i, line0, (size_t)rbend + 3);
             i = (size_t)rbend + 3;
             continue;
         }
 
-        char err_line[128];
+        char tok[64];
         size_t len = 0;
-
-        while (src[i + len] && src[i + len] != '\n' && len < 40)
+        while (src[i + len] && src[i + len] != '\n' && len < 60)
             len++;
+        memcpy(tok, src + i, len);
+        tok[len] = '\0';
 
-        char *bad_expr = substr_dup(src, i, i + len);
-
-        int actual_line = 1;
-        for (size_t j = 0; j < i; j++) {
-            if (src[j] == '\n')
-                actual_line++;
+        char hint[256];
+        const char *needle = tok;
+        if (strstr(tok, "[BananM]")) {
+            banan_m_hint(hint, sizeof(hint), tok);
+            needle = "[BananM]";
+        } else {
+            snprintf(hint, sizeof(hint), "Perhaps you meant a Banan( ... ) frame or a [Banan] &{ }& +{ }+ @{ }@ block");
+            if (strncmp(tok, "Banan(", 6) == 0) needle = tok + 5;
         }
 
-        snprintf(
-            err_line,
-            sizeof(err_line),
-            "[RuntimeError] Unknown token sequence or syntax anomaly at line %d:\n"
-            "     ---> \"%s...\"",
-            actual_line,
-            bad_expr
-        );
-
-        free(bad_expr);
-        *err = xstrdup(err_line);
+        *err = format_parse_error(*line_counter, needle, hint);
         return p;
     }
     return p;
@@ -807,6 +948,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
 
 Program parse_program(const char *src, char **err) {
     *err = NULL;
+    g_src = src;
     size_t n = strlen(src);
     char *clean = malloc(n + 1);
     size_t o = 0, i = 0;
@@ -820,19 +962,23 @@ Program parse_program(const char *src, char **err) {
         if (src[i] == '&' && src[i + 1] == '_' && src[i + 2] == '_') {
             const char *close = strstr(src + i + 3, "__$");
             if (!close) {
+                int ln = 1;
+                for (size_t k = 0; k < i; k++) {
+                    if (src[k] == '\n') ln++;
+                }
+                *err = format_parse_error(ln, "&__", "a comment closed with __$");
                 free(clean);
-                char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Comment &__ is never closed with __$");
-                *err = xstrdup(err_buf);
-                Program p = {0};
-                return p;
+                Program p0 = {0};
+                return p0;
             }
-            i = (size_t)(close - src) + 3;
+            for (; i <= (size_t)(close - src) + 2; i++)
+                clean[o++] = (src[i] == '\n') ? '\n' : ' ';
             continue;
         }
         clean[o++] = src[i++];
     }
     clean[o] = '\0';
+    g_src = clean;
     int total_lines = 1;
     Program p = parse_block(clean, &total_lines, err);
     free(clean);
@@ -851,6 +997,9 @@ static void print_expr(const Expr *e) {
                 if (i + 1 < e->fstr.len) printf("|");
             }
             printf(")");
+            break;
+        case EXPR_ERROR:
+            printf("error()");
             break;
     }
 }
