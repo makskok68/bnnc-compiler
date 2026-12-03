@@ -99,22 +99,87 @@ static char* resolve_side(Env *env, char *side) {
         slen--;
     }
 
+    char *istart = strstr(side, "[Banan<Banan>]");
+    if (istart) {
+        char *vn = xstrdup(istart + 14);
+        bool ok;
+        Value v = env_get(env, vn, &ok);
+        char *out = ok ? value_to_str(v) : xstrdup("");
+        free(vn);
+        return out;
+    }
     char *bstart = strstr(side, "Banan{");
     if (bstart) {
         char *vn = xstrdup(bstart + 6);
         char *end = strchr(vn, '}');
         if (end) {
             *end = '\0';
+            if (strncmp(vn, "[Banan<Banan>]", 14) == 0) {
+                bool ok3;
+                Value v3 = env_get(env, vn + 14, &ok3);
+                char *out3 = ok3 ? value_to_str(v3) : xstrdup("");
+                free(vn);
+                return out3;
+            }
             bool ok;
             Value v = env_get(env, vn, &ok);
+            char *out = ok ? value_to_str(v) : xstrdup(vn);
             free(vn);
-            return ok ? value_to_str(v) : xstrdup("");
+            return out;
         }
         free(vn);
     }
     if (strcmp(side, "Banan[1]") == 0) return xstrdup("1");
     if (strcmp(side, "Banan[0]") == 0) return xstrdup("0");
     return xstrdup(side);
+}
+
+static const char *find_compare_op_rt(const char *s, int *oplen) {
+    int depth = 0;
+    for (size_t i = 0; s[i]; i++) {
+        if (s[i] == '[') { depth++; continue; }
+        if (s[i] == ']') { if (depth > 0) depth--; continue; }
+        if (depth > 0) continue;
+        if (s[i] == '<' && s[i + 1] == '=') { *oplen = 2; return s + i; }
+        if (s[i] == '>' && s[i + 1] == '=') { *oplen = 2; return s + i; }
+        if (s[i] == '!' && s[i + 1] == '=' && s[i + 2] == '=') { *oplen = 3; return s + i; }
+        if (s[i] == '=' && s[i + 1] == '=') { *oplen = 2; return s + i; }
+        if (s[i] == '<') { *oplen = 1; return s + i; }
+        if (s[i] == '>') { *oplen = 1; return s + i; }
+    }
+    return NULL;
+}
+
+static bool eval_condition(Runtime *rt, Env *env, const Expr *cond, char **err) {
+    (void)rt;
+    (void)err;
+    if (cond->type == EXPR_BOOL) return cond->b;
+    if (cond->type == EXPR_LITERAL && cond->literal) {
+        char *lit = cond->literal;
+        int oplen = 0;
+        const char *op = find_compare_op_rt(lit, &oplen);
+        if (op) {
+            size_t lhs_len = (size_t)(op - lit);
+            char *lhs_raw = malloc(lhs_len + 1);
+            memcpy(lhs_raw, lit, lhs_len);
+            lhs_raw[lhs_len] = '\0';
+            char *rhs_raw = xstrdup(op + oplen);
+            char *v1 = resolve_side(env, lhs_raw);
+            char *v2 = resolve_side(env, rhs_raw);
+            bool res;
+            if (oplen == 3) res = strcmp(v1, v2) != 0;
+            else if (op[0] == '=') res = strcmp(v1, v2) == 0;
+            else if (oplen == 2 && op[0] == '<') res = atol(v1) <= atol(v2);
+            else if (oplen == 2 && op[0] == '>') res = atol(v1) >= atol(v2);
+            else if (op[0] == '<') res = atol(v1) < atol(v2);
+            else res = atol(v1) > atol(v2);
+            free(lhs_raw); free(rhs_raw); free(v1); free(v2);
+            return res;
+        }
+        if (strstr(lit, "Banan[1]") || strstr(lit, "Banan{1}")) return true;
+        return false;
+    }
+    return false;
 }
 
 static void skip_ws_rt(const char **p) {
@@ -400,6 +465,15 @@ static int exec_stmt(Runtime *rt, Env *env, const Stmt *s, char **err) {
             return exec_class_call(rt, s->as.class_call.class_name, s->as.class_call.sub_name, err);
         case STMT_FOR:
         case STMT_WHILE: {
+            int woplen = 0;
+            if (s->type == STMT_WHILE && s->as.loop.count.type == EXPR_LITERAL &&
+                s->as.loop.count.literal && find_compare_op_rt(s->as.loop.count.literal, &woplen)) {
+                for (int guard = 0; guard < 100000; guard++) {
+                    if (!eval_condition(rt, env, &s->as.loop.count, err)) break;
+                    for (size_t i = 0; i < s->as.loop.body.len; i++) if (exec_stmt(rt, env, &s->as.loop.body.items[i], err) != 0) return -1;
+                }
+                return 0;
+            }
             Value c = eval_expr(rt, env, &s->as.loop.count, err);
             if (*err) return -1;
             long it = 0;
@@ -415,43 +489,7 @@ static int exec_stmt(Runtime *rt, Env *env, const Stmt *s, char **err) {
             return 0;
         }
         case STMT_IF: {
-            bool condition_truth = false;
-            if (s->as.if_stmt.condition.type == EXPR_LITERAL && s->as.if_stmt.condition.literal) {
-                char *lit = s->as.if_stmt.condition.literal;
-                char *op_neq = strstr(lit, " !== ");
-                char *op_eq = strstr(lit, " == ");
-
-                // Приоритет отдаем более длинному оператору !==
-                if (op_neq || op_eq) {
-                    bool is_neq = (op_neq != NULL);
-                    // Если нашли оба, проверяем, не является ли == частью !==
-                    if (op_neq && op_eq && (op_eq == op_neq + 1)) {
-                        is_neq = true;
-                    }
-                    
-                    char *op = is_neq ? op_neq : op_eq;
-                    size_t op_len = is_neq ? 5 : 4;
-
-                    // Разделяем на левую и правую части
-                    size_t lhs_len = (size_t)(op - lit);
-                    char *lhs_raw = malloc(lhs_len + 1);
-                    memcpy(lhs_raw, lit, lhs_len); lhs_raw[lhs_len] = '\0';
-                    char *rhs_raw = xstrdup(op + op_len);
-
-                    char *v1 = resolve_side(env, lhs_raw);
-                    char *v2 = resolve_side(env, rhs_raw);
-                    bool match = (strcmp(v1, v2) == 0);
-                    condition_truth = is_neq ? !match : match;
-
-                    free(lhs_raw); free(rhs_raw); free(v1); free(v2);
-                } else {
-                    // Старый фоллбек для одиночных значений
-                    if (strstr(lit, "Banan[1]") || strstr(lit, "Banan{1}")) condition_truth = true;
-                }
-            } else if (s->as.if_stmt.condition.type == EXPR_BOOL) {
-                condition_truth = s->as.if_stmt.condition.b;
-            }
-
+            bool condition_truth = eval_condition(rt, env, &s->as.if_stmt.condition, err);
             if (condition_truth) {
                 for (size_t i = 0; i < s->as.if_stmt.then_body.len; i++) {
                     if (exec_stmt(rt, env, &s->as.if_stmt.then_body.items[i], err) != 0) return -1;

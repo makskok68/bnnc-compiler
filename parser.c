@@ -247,6 +247,52 @@ static void free_expr(Expr *e) {
 static void free_stmt(Stmt *s);
 static Program parse_block(const char *src, int *line_counter, char **err);
 
+static const char *find_compare_op(const char *s, int *oplen) {
+    int depth = 0;
+    for (size_t i = 0; s[i]; i++) {
+        if (s[i] == '[') { depth++; continue; }
+        if (s[i] == ']') { if (depth > 0) depth--; continue; }
+        if (depth > 0) continue;
+        if (s[i] == '<' && s[i + 1] == '=') { *oplen = 2; return s + i; }
+        if (s[i] == '>' && s[i + 1] == '=') { *oplen = 2; return s + i; }
+        if (s[i] == '!' && s[i + 1] == '=' && s[i + 2] == '=') { *oplen = 3; return s + i; }
+        if (s[i] == '=' && s[i + 1] == '=') { *oplen = 2; return s + i; }
+        if (s[i] == '<') { *oplen = 1; return s + i; }
+        if (s[i] == '>') { *oplen = 1; return s + i; }
+    }
+    return NULL;
+}
+
+static Expr parse_condition_expr(const char *cond) {
+    char *t = trim_dup(cond);
+    Expr e = {0};
+    int oplen = 0;
+    const char *op = find_compare_op(t, &oplen);
+    if (op) {
+        char *lhs = trim_dup(substr_dup(t, 0, (size_t)(op - t)));
+        char *rhs = trim_dup(op + oplen);
+        size_t need = strlen(lhs) + strlen(rhs) + (size_t)oplen + 4;
+        char *lit = malloc(need);
+        snprintf(lit, need, "%s %.*s %s", lhs, oplen, op, rhs);
+        e.type = EXPR_LITERAL;
+        e.literal = lit;
+        free(lhs);
+        free(rhs);
+    } else if (strcmp(t, "Banan[1]") == 0) {
+        e.type = EXPR_BOOL;
+        e.b = true;
+    } else if (strcmp(t, "Banan[0]") == 0) {
+        e.type = EXPR_BOOL;
+        e.b = false;
+    } else {
+        e.type = EXPR_LITERAL;
+        e.literal = t;
+        return e;
+    }
+    free(t);
+    return e;
+}
+
 static void parse_decls_into(StmtList *out, const char *block) {
     char *tmp = xstrdup(block);
     for (char *ln = strtok(tmp, "\n"); ln; ln = strtok(NULL, "\n")) {
@@ -357,60 +403,92 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             continue;
         }
 
-        // 2. Villkorsblock [BananC{Type(if)}]
-        if (strncmp(src + i, "[BananC{Type(if)}]", 18) == 0) {
-            size_t pos = i + 18;
-            while (src[pos] && isspace((unsigned char)src[pos])) pos++;
-            int cond_open = (int)pos;
-            if (src[cond_open] != '(') { i = pos; continue; }
-
-            int cond_close = find_matching(src, cond_open, '(', ')');
-            int then_open = cond_close + 1;
-            while (src[then_open] && isspace((unsigned char)src[then_open])) then_open++;
-            if (src[then_open] != '{') { i = (size_t)cond_close + 1; continue; }
-            int then_close = find_matching(src, then_open, '{', '}');
-
-            // Check for optional else block starting with '('
-            int else_p = then_close + 1;
-            while (src[else_p] && isspace((unsigned char)src[else_p])) else_p++;
-
-            int else_open = -1;
-            int else_close = -1;
-            if (src[else_p] == '(') {
-                else_open = else_p;
-                else_close = find_matching(src, else_open, '(', ')');
-            }
-
-            if (cond_close < 0 || then_close < 0 || (else_open >= 0 && else_close < 0)) {
+        // 2. If (:2) i While (:3): Banan[$$<Banan{Banan:N}>$$](cond) #@{ }##( )#@  eller  #@{ }@#
+        if (strncmp(src + i, "Banan[$$<Banan{Banan:2}>$$]", 27) == 0 || strncmp(src + i, "Banan[$$<Banan{Banan:3}>$$]", 27) == 0) {
+            bool is_if = (src[i + 21] == '2');
+            int lp = banan_skip_ws(src, (int)i + 27, (int)n, line_counter);
+            if (src[lp] != '(') {
                 char err_buf[256];
-                snprintf(err_buf, sizeof(err_buf), "[ParseError] Malformed structural if-else block definition at line %d", *line_counter);
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Expected (condition) header after Banan[$$<Banan{Banan:%c}>$$] at line %d", is_if ? '2' : '3', *line_counter);
                 *err = xstrdup(err_buf);
                 return p;
             }
-
-            Stmt s = {.type = STMT_IF};
-            char *cond_str = substr_dup(src, (size_t)cond_open + 1, (size_t)cond_close);
-            s.as.if_stmt.condition = parse_rhs_expr(cond_str);
-            free(cond_str);
-            
-            char *then_body = substr_dup(src, (size_t)then_open + 1, (size_t)then_close);
-            Program pb_then = parse_block(then_body, line_counter, err);
-            s.as.if_stmt.then_body = pb_then.body;
-            free(then_body);
-            if (*err) return p;
-
-            if (else_open >= 0) {
-                char *else_body = substr_dup(src, (size_t)else_open + 1, (size_t)else_close);
-                Program pb_else = parse_block(else_body, line_counter, err);
-                s.as.if_stmt.else_body = pb_else.body;
-                free(else_body);
-                if (*err) return p;
-                i = (size_t)else_close + 1;
-            } else {
-                i = (size_t)then_close + 1;
+            int rp = find_matching(src, lp, '(', ')');
+            if (rp < 0) {
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Invalid condition bounds definition at line %d", *line_counter);
+                *err = xstrdup(err_buf);
+                return p;
             }
-
-            stmt_push(&p.body, s);
+            int bo = banan_skip_ws(src, rp + 1, (int)n, line_counter);
+            if (strncmp(src + bo, "#@{", 3) != 0) {
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Expected #@{ body opener at line %d", *line_counter);
+                *err = xstrdup(err_buf);
+                return p;
+            }
+            int rb = bo + 2;
+            int rbend = find_matching(src, rb, '{', '}');
+            if (rbend < 0) {
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Body block missing closing curly brace at line %d", *line_counter);
+                *err = xstrdup(err_buf);
+                return p;
+            }
+            char *cond = substr_dup(src, (size_t)lp + 1, (size_t)rp);
+            char *then_src = substr_dup(src, (size_t)rb + 1, (size_t)rbend);
+            char *else_src = NULL;
+            int next_i = -1;
+            if (strncmp(src + rbend + 1, "##", 2) == 0) {
+                int po = banan_skip_ws(src, rbend + 3, (int)n, line_counter);
+                int pe = (po < (int)n && src[po] == '(') ? find_matching(src, po, '(', ')') : -1;
+                int af = (pe >= 0) ? banan_skip_ws(src, pe + 1, (int)n, line_counter) : -1;
+                if (pe < 0 || af < 0 || strncmp(src + af, "@#", 2) != 0) {
+                    free(cond); free(then_src);
+                    char err_buf[256];
+                    snprintf(err_buf, sizeof(err_buf), "[ParseError] Missing )#@ else closer at line %d", *line_counter);
+                    *err = xstrdup(err_buf);
+                    return p;
+                }
+                else_src = substr_dup(src, (size_t)po + 1, (size_t)pe);
+                next_i = af + 2;
+            } else if (strncmp(src + rbend + 1, "@#", 2) == 0) {
+                next_i = rbend + 3;
+            } else {
+                free(cond); free(then_src);
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Expected }##( or }@# after then body at line %d", *line_counter);
+                *err = xstrdup(err_buf);
+                return p;
+            }
+            if (is_if) {
+                Stmt s = {.type = STMT_IF};
+                s.as.if_stmt.condition = parse_condition_expr(cond);
+                int sub_lines = *line_counter;
+                Program pt = parse_block(then_src, &sub_lines, err);
+                if (*err) { free(cond); free(then_src); free(else_src); return p; }
+                s.as.if_stmt.then_body = pt.body;
+                if (else_src) {
+                    int sub_lines2 = *line_counter;
+                    Program pe2 = parse_block(else_src, &sub_lines2, err);
+                    if (*err) { free(cond); free(then_src); free(else_src); return p; }
+                    s.as.if_stmt.else_body = pe2.body;
+                }
+                stmt_push(&p.body, s);
+            } else {
+                Stmt s = {.type = STMT_WHILE};
+                s.as.loop.count = parse_condition_expr(cond);
+                s.as.loop.exact = false;
+                int sub_lines = *line_counter;
+                Program pb = parse_block(then_src, &sub_lines, err);
+                if (*err) { free(cond); free(then_src); free(else_src); return p; }
+                s.as.loop.body = pb.body;
+                stmt_push(&p.body, s);
+            }
+            free(cond);
+            free(then_src);
+            free(else_src);
+            i = (size_t)next_i;
             continue;
         }
 
@@ -570,6 +648,26 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                 i = (size_t)bend + 2;
                 continue;
             }
+        }
+
+        // 5b. Naket @{ }@ (utan [Banan]-prefix)
+        if (src[i] == '@' && src[i + 1] == '{') {
+            int bend = find_matching(src, (int)i + 1, '{', '}');
+            if (bend < 0 || bend + 1 >= (int)n || src[bend + 1] != '@') {
+                char err_buf[256];
+                snprintf(err_buf, sizeof(err_buf), "[ParseError] Block @{ ... }@ is missing its closer at line %d", *line_counter);
+                *err = xstrdup(err_buf);
+                return p;
+            }
+            char *content = substr_dup(src, (size_t)i + 2, (size_t)bend);
+            int sub_lines = *line_counter;
+            Program sub = parse_block(content, &sub_lines, err);
+            free(content);
+            if (*err) return p;
+            for (size_t k = 0; k < sub.body.len; k++) stmt_push(&p.body, sub.body.items[k]);
+            free(sub.body.items);
+            i = (size_t)bend + 2;
+            continue;
         }
 
         if (strncmp(src + i, "Banan(", 6) == 0) {
