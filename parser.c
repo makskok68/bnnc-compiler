@@ -48,44 +48,53 @@ static void fpart_push(FString *f, bool is_var, const char *text) {
     f->len++;
 }
 
-static const char *next_interp(const char *s, int *mlen) {
-    const char *b = strstr(s, "[Banan<Banan>]");
-    if (b) { *mlen = 14; return b; }
-    return NULL;
-}
-
 static Expr parse_banan_brace_expr(const char *raw) {
     Expr e = {0};
-    int mlen = 0;
-    if (!next_interp(raw, &mlen)) {
+    size_t n = strlen(raw);
+    char *buf = malloc(n + 1);
+    size_t bo = 0;
+    size_t lit_start = 0;
+    for (size_t i = 0; i < n;) {
+        if (raw[i] == '\\' && i + 1 < n) {
+            buf[bo++] = raw[i + 1];
+            i += 2;
+            continue;
+        }
+        if (strncmp(raw + i, "[Banan<Banan>]", 14) == 0) {
+            if (bo > lit_start) {
+                char *txt = substr_dup(buf, lit_start, bo);
+                fpart_push(&e.fstr, false, txt);
+                free(txt);
+            }
+            i += 14;
+            size_t j = i;
+            while (j < n && (isalnum((unsigned char)raw[j]) || raw[j] == '_')) j++;
+            char *vn = substr_dup(raw, i, j);
+            fpart_push(&e.fstr, true, vn);
+            free(vn);
+            i = j;
+            lit_start = bo;
+            continue;
+        }
+        buf[bo++] = raw[i++];
+    }
+    if (bo > lit_start) {
+        char *txt = substr_dup(buf, lit_start, bo);
+        fpart_push(&e.fstr, false, txt);
+        free(txt);
+    }
+    free(buf);
+    if (e.fstr.len == 0) {
         e.type = EXPR_LITERAL;
-        e.literal = xstrdup(raw);
+        e.literal = xstrdup("");
+        return e;
+    }
+    if (e.fstr.len == 1 && !e.fstr.parts[0].is_var) {
+        e.type = EXPR_LITERAL;
+        e.literal = xstrdup(e.fstr.parts[0].text);
         return e;
     }
     e.type = EXPR_FSTRING;
-    size_t i = 0, n = strlen(raw);
-    while (i < n) {
-        int len2 = 0;
-        const char *m = next_interp(raw + i, &len2);
-        if (!m) {
-            char *tail = substr_dup(raw, i, n);
-            if (*tail) fpart_push(&e.fstr, false, tail);
-            free(tail);
-            break;
-        }
-        size_t pos = (size_t)(m - raw);
-        if (pos > i) {
-            char *txt = substr_dup(raw, i, pos);
-            if (*txt) fpart_push(&e.fstr, false, txt);
-            free(txt);
-        }
-        size_t j = pos + (size_t)len2;
-        while (j < n && (isalnum((unsigned char)raw[j]) || raw[j] == '_')) j++;
-        char *vn = substr_dup(raw, pos + (size_t)len2, j);
-        fpart_push(&e.fstr, true, vn);
-        free(vn);
-        i = j;
-    }
     return e;
 }
 
@@ -93,8 +102,23 @@ static char *strip_terminators_dup(const char *s) {
     size_t n = strlen(s);
     char *out = calloc(n + 1, 1);
     size_t o = 0;
+    bool in_brace = false;
     for (size_t k = 0; k < n; k++) {
-        if (s[k] == '#' && s[k + 1] == '$') { k++; continue; }
+        if (s[k] == '\\' && k + 1 < n) {
+            out[o++] = s[k];
+            out[o++] = s[k + 1];
+            k++;
+            continue;
+        }
+        if (!in_brace && strncmp(s + k, "Banan{", 6) == 0) {
+            in_brace = true;
+            memcpy(out + o, "Banan{", 6);
+            o += 6;
+            k += 5;
+            continue;
+        }
+        if (in_brace && s[k] == '}') in_brace = false;
+        if (!in_brace && s[k] == '#' && s[k + 1] == '$') { k++; continue; }
         out[o++] = s[k];
     }
     return out;
@@ -177,8 +201,12 @@ static Expr parse_rhs_expr(const char *rhs) {
     if (strncmp(t, "Banan[0]", 8) == 0) { e.type = EXPR_BOOL; e.b = false; free(t); return e; }
     if (strncmp(t, "Banan{", 6) == 0) {
         size_t n = strlen(t);
-        char *first_close = strchr(t, '}');
-        if (n >= 7 && t[n - 1] == '}' && first_close == (t + n - 1)) {
+        size_t close_pos = n;
+        for (size_t k = 6; k < n; k++) {
+            if (t[k] == '\\') { k++; continue; }
+            if (t[k] == '}') { close_pos = k; break; }
+        }
+        if (n >= 7 && t[n - 1] == '}' && close_pos == n - 1) {
             char *inside = substr_dup(t, 6, n - 1);
             e = parse_banan_brace_expr(inside);
             free(inside);
@@ -219,6 +247,7 @@ static Expr parse_rhs_expr(const char *rhs) {
 static int find_matching(const char *s, int pos, char open, char close) {
     int d = 0;
     for (int i = pos; s[i]; i++) {
+        if (s[i] == '\\' && s[i + 1]) { i++; continue; }
         // Полностью пропускаем макросы [BananC{...}], чтобы их внутренние скобки не ломали баланс
         if (s[i] == '[' && strncmp(s + i, "[BananC{", 8) == 0) {
             char *end_macro = strstr(s + i, "}]");
@@ -296,8 +325,6 @@ static Expr parse_condition_expr(const char *cond) {
 static void parse_decls_into(StmtList *out, const char *block) {
     char *tmp = xstrdup(block);
     for (char *ln = strtok(tmp, "\n"); ln; ln = strtok(NULL, "\n")) {
-        char *cmt = strstr(ln, "//");
-        if (cmt) *cmt = '\0';
         char *t = trim_dup(ln);
         if (!*t) { free(t); continue; }
 
@@ -342,7 +369,11 @@ static int push_paragraph_prints(StmtList *out, const char *content) {
         char *m = strstr(content + i, "Banan{");
         if (!m) break;
         size_t start = (size_t)(m - content);
-        char *close = strchr(m + 6, '}');
+        char *close = NULL;
+        for (char *q = m + 6; *q; q++) {
+            if (*q == '\\') { if (!q[1]) break; q++; continue; }
+            if (*q == '}') { close = q; break; }
+        }
         if (!close) break;
         char *inner = substr_dup(content, start + 6, (size_t)(close - content));
         Stmt s = {.type = STMT_PRINT};
@@ -366,11 +397,6 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
             i++;
         }
         if (i >= n) break;
-
-        if (src[i] == '/' && src[i + 1] == '/') { 
-            while (i < n && src[i] != '\n') i++; 
-            continue; 
-        }
 
         // 1. Importer: Banan({ ...dekor... ]: [path](Class[A, B])})
         if (strncmp(src + i, "Banan({", 7) == 0) {
@@ -785,6 +811,12 @@ Program parse_program(const char *src, char **err) {
     char *clean = malloc(n + 1);
     size_t o = 0, i = 0;
     while (i < n) {
+        if (src[i] == '\\' && i + 1 < n) {
+            clean[o++] = src[i];
+            clean[o++] = src[i + 1];
+            i += 2;
+            continue;
+        }
         if (src[i] == '&' && src[i + 1] == '_' && src[i + 2] == '_') {
             const char *close = strstr(src + i + 3, "__$");
             if (!close) {
