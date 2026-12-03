@@ -902,7 +902,12 @@ static void print_stmt(const Stmt *s, int depth) {
             break;
         case STMT_FOR:
         case STMT_WHILE:
-            printf("%s exact=%d\n", s->type == STMT_FOR ? "For" : "While", s->as.loop.exact ? 1 : 0);
+            printf("%s exact=%d count=", s->type == STMT_FOR ? "For" : "While", s->as.loop.exact ? 1 : 0);
+            print_expr(&s->as.loop.count);
+            printf("\n");
+            for (size_t k = 0; k < s->as.loop.body.len; k++) {
+                print_stmt(&s->as.loop.body.items[k], depth + 1);
+            }
             break;
     }
 }
