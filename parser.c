@@ -218,7 +218,7 @@ static Expr parse_rhs_expr(const char *rhs) {
         free(t);
         return e;
     }
-    if (strncmp(t, "[BananM]", 8) == 0) {
+    if (strncmp(t, "[Banan<Banan{2}>]", 17) == 0) {
         char *inside = strchr(t, '"');
         if (inside) {
             char *end = strrchr(inside, '"');
