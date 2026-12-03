@@ -6,6 +6,8 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <fnmatch.h>
+#include <time.h>
+#include <unistd.h>
 
 typedef struct {
     char *name;
@@ -234,10 +236,126 @@ static int parse_math_expr_rt(const char **p, long *out) {
     }
 }
 
+static char *choice_eval(const char *expr) {
+    static int seeded = 0;
+    if (!seeded) { srand((unsigned)(time(NULL) ^ (getpid() << 16))); seeded = 1; }
+    const char *sep = strstr(expr, "=?");
+    if (sep && !strstr(sep + 2, "=?")) {
+        size_t alen = (size_t)(sep - expr);
+        while (alen > 0 && isspace((unsigned char)expr[alen - 1])) alen--;
+        char *side_a = malloc(alen + 1);
+        memcpy(side_a, expr, alen);
+        side_a[alen] = '\0';
+        const char *bp = sep + 2;
+        while (*bp && isspace((unsigned char)*bp)) bp++;
+        long a = 0, b = 0;
+        const char *pa = side_a;
+        const char *pb = bp;
+        if (parse_math_expr_rt(&pa, &a) && *pa == '\0' && *bp &&
+            parse_math_expr_rt(&pb, &b) && *pb == '\0') {
+            free(side_a);
+            if (a > b) { long t = a; a = b; b = t; }
+            long r = (a == b) ? a : a + rand() % (int)(b - a + 1);
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%ld", r);
+            return xstrdup(buf);
+        }
+        free(side_a);
+    } else {
+        const char *end = expr + strlen(expr);
+        while (end > expr && isspace((unsigned char)end[-1])) end--;
+        size_t elen = (size_t)(end - expr);
+        if (elen >= 2 && (strncmp(end - 2, "<=", 2) == 0 || strncmp(end - 2, ">=", 2) == 0)) {
+            bool up = (end[-2] == '<');
+            size_t blen = elen - 2;
+            while (blen > 0 && isspace((unsigned char)expr[blen - 1])) blen--;
+            char *side = malloc(blen + 1);
+            memcpy(side, expr, blen);
+            side[blen] = '\0';
+            long n = 0;
+            const char *pp = side;
+            if (*side && parse_math_expr_rt(&pp, &n) && *pp == '\0') {
+                free(side);
+                long lo = up ? n : -1048576L;
+                long hi = up ? 1048576L : n;
+                long r = (lo == hi) ? lo : lo + rand() % (int)(hi - lo + 1);
+                char buf[32];
+                snprintf(buf, sizeof(buf), "%ld", r);
+                return xstrdup(buf);
+            }
+            free(side);
+        }
+    }
+    size_t n = strlen(expr);
+    size_t count = 1;
+    for (size_t i = 0; i + 1 < n; i++) if (expr[i] == '=' && expr[i + 1] == '?') count++;
+    size_t pick = (size_t)(rand() % (int)count);
+    size_t start = 0, end = n, idx = 0;
+    for (size_t i = 0; i <= n; i++) {
+        if (i == n || (expr[i] == '=' && expr[i + 1] == '?')) {
+            if (idx == pick) { end = i; break; }
+            idx++;
+            start = i + 2;
+        }
+    }
+    while (start < end && isspace((unsigned char)expr[start])) start++;
+    while (end > start && isspace((unsigned char)expr[end - 1])) end--;
+    size_t len = end - start;
+    char *alt = malloc(len + 1);
+    memcpy(alt, expr + start, len);
+    alt[len] = '\0';
+    if (len == 8 && strncmp(alt, "Banan[1]", 8) == 0) { free(alt); return xstrdup("1"); }
+    if (len == 8 && strncmp(alt, "Banan[0]", 8) == 0) { free(alt); return xstrdup("0"); }
+    if (len >= 2 && alt[0] == '"' && alt[len - 1] == '"') {
+        char *text = malloc(len - 1);
+        memcpy(text, alt + 1, len - 2);
+        text[len - 2] = '\0';
+        free(alt);
+        return text;
+    }
+    return alt;
+}
+
+static char *choice_splice(const char *in) {
+    size_t cap = strlen(in) * 2 + 16;
+    char *out = malloc(cap);
+    size_t o = 0;
+    for (size_t i = 0; in[i];) {
+        if (strncmp(in + i, "[CHOICE]\"", 9) == 0) {
+            const char *q1 = in + i + 8;
+            const char *q2 = strchr(q1 + 1, '"');
+            if (q2) {
+                size_t elen = (size_t)(q2 - q1) - 1;
+                char *expr = malloc(elen + 1);
+                memcpy(expr, q1 + 1, elen);
+                expr[elen] = '\0';
+                char *picked = choice_eval(expr);
+                size_t pl = strlen(picked);
+                if (o + pl + 1 > cap) { cap = (o + pl + 1) * 2; out = realloc(out, cap); }
+                memcpy(out + o, picked, pl);
+                o += pl;
+                free(picked);
+                free(expr);
+                i = (size_t)(q2 - in) + 1;
+                continue;
+            }
+        }
+        if (o + 2 > cap) { cap = cap * 2 + 16; out = realloc(out, cap); }
+        out[o++] = in[i++];
+    }
+    out[o] = '\0';
+    return out;
+}
+
 static Value eval_expr(Runtime *rt, Env *env, const Expr *e, char **err) {
     (void)rt;
     Value v = {0};
     if (e->type == EXPR_LITERAL) {
+        if (e->literal && strncmp(e->literal, "[CHOICE]", 8) == 0) {
+            v.type = VAL_STRING;
+            v.s = choice_splice(e->literal);
+            return v;
+        }
         char *end = NULL;
         long n = strtol(e->literal ? e->literal : "", &end, 10);
         if (e->literal && *e->literal && end && *end == '\0') { v.type = VAL_INT; v.i = n; }
@@ -267,6 +385,11 @@ static Value eval_expr(Runtime *rt, Env *env, const Expr *e, char **err) {
             free(part);
         }
 
+        if (strstr(out, "[CHOICE]")) {
+            char *spliced = choice_splice(out);
+            free(out);
+            out = spliced;
+        }
         if (strncmp(out, "[MATH]", 6) == 0) {
             long res = 0;
             const char *mp = out + 6;

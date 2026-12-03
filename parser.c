@@ -60,6 +60,42 @@ static Expr parse_banan_brace_expr(const char *raw) {
             i += 2;
             continue;
         }
+        if (strncmp(raw + i, "[Banan<Banan:&:[Banan<Banan{2}>]", 32) == 0) {
+            const char *q1 = strchr(raw + i, '"');
+            if (q1 && q1 > raw + i) {
+                const char *q2 = strchr(q1 + 1, '"');
+                if (q2) {
+                    if (bo > lit_start) {
+                        char *txt = substr_dup(buf, lit_start, bo);
+                        fpart_push(&e.fstr, false, txt);
+                        free(txt);
+                    }
+                    size_t span = (size_t)(q2 - q1) + 1;
+                    char *txt2 = malloc(8 + span + 1);
+                    memcpy(txt2, "[CHOICE]\"", 8);
+                    memcpy(txt2 + 8, q1, span);
+                    txt2[8 + span] = '\0';
+                    if (strstr(txt2, "[Banan<Banan>]")) {
+                        Expr sub = parse_banan_brace_expr(txt2);
+                        if (sub.fstr.len > 1) {
+                            for (size_t k = 0; k < sub.fstr.len; k++)
+                                fpart_push(&e.fstr, sub.fstr.parts[k].is_var, sub.fstr.parts[k].text);
+                        } else {
+                            fpart_push(&e.fstr, false, txt2);
+                        }
+                        free(sub.fstr.parts);
+                    } else {
+                        fpart_push(&e.fstr, false, txt2);
+                    }
+                    free(txt2);
+                    i = (size_t)(q2 - raw) + 1;
+                    if (raw[i] == '>') i++;
+                    if (raw[i] == ']') i++;
+                    lit_start = bo;
+                    continue;
+                }
+            }
+        }
         if (strncmp(raw + i, "[Banan<Banan>]", 14) == 0) {
             if (bo > lit_start) {
                 char *txt = substr_dup(buf, lit_start, bo);
@@ -217,6 +253,25 @@ static Expr parse_rhs_expr(const char *rhs) {
         e.literal = xstrdup("");
         free(t);
         return e;
+    }
+    if (strncmp(t, "[Banan<Banan:&:[Banan<Banan{2}>]", 32) == 0) {
+        char *q1 = strchr(t, '"');
+        char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+        if (q1 && q2 && q2 > q1) {
+            char *expr = substr_dup(t, (size_t)(q1 - t) + 1, (size_t)(q2 - t));
+            char *chunk = malloc(strlen(expr) + 11);
+            sprintf(chunk, "[CHOICE]\"%s\"", expr);
+            free(expr);
+            if (strstr(chunk, "[Banan<Banan>]")) {
+                e = parse_banan_brace_expr(chunk);
+                free(chunk);
+            } else {
+                e.type = EXPR_LITERAL;
+                e.literal = chunk;
+            }
+            free(t);
+            return e;
+        }
     }
     if (strncmp(t, "[Banan<Banan{2}>]", 17) == 0) {
         char *inside = strchr(t, '"');
@@ -411,7 +466,17 @@ static void parse_decls_into(StmtList *out, const char *block, int start_line, c
                     rhs[rhs_len - 1] = '\0';
                 }
 
-                if (strstr(rhs, "Banan{") && strchr(rhs, '=')) {
+                bool two_decls = false;
+                if (strstr(rhs, "Banan{")) {
+                    for (const char *p = rhs; *p; p++) {
+                        if (*p == '}') {
+                            const char *k = p + 1;
+                            while (*k == ' ' || *k == '\t') k++;
+                            if (*k == '=') { two_decls = true; break; }
+                        }
+                    }
+                }
+                if (two_decls) {
                     *err = format_parse_error(line, rhs, "Perhaps you meant one declaration per line: Banan{...} = ...#$ &__ <-- Your name and value __$");
                     free(rhs); free(t);
                     return;
@@ -426,7 +491,8 @@ static void parse_decls_into(StmtList *out, const char *block, int start_line, c
                     return;
                 }
                 if (s.as.var_decl.value.type == EXPR_LITERAL && s.as.var_decl.value.literal &&
-                    s.as.var_decl.value.literal[0] == '[') {
+                    s.as.var_decl.value.literal[0] == '[' &&
+                    strncmp(s.as.var_decl.value.literal, "[CHOICE]", 8) != 0) {
                     char hint[256];
                     banan_m_hint(hint, sizeof(hint), s.as.var_decl.value.literal);
                     *err = format_parse_error(line, "[Banan", hint);
@@ -490,9 +556,14 @@ static int push_paragraph_prints(StmtList *out, const char *content, int start_l
             return count;
         }
         char *close = NULL;
+        int depth = 0;
         for (char *q = (char *)content + i + 6; *q; q++) {
             if (*q == '\\') { if (!q[1]) break; q++; continue; }
-            if (*q == '}') { close = q; break; }
+            if (*q == '{') depth++;
+            else if (*q == '}') {
+                if (depth > 0) depth--;
+                else { close = q; break; }
+            }
         }
         if (!close) {
             *err = format_parse_error(line, "Banan{", "Perhaps you meant Banan{...}$ &__ <-- Your text __$");
