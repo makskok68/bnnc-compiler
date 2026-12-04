@@ -1086,8 +1086,51 @@ Program parse_program(const char *src, char **err) {
     }
     clean[o] = '\0';
     g_src = clean;
+
+    const char *q = clean;
+    while (*q && isspace((unsigned char)*q)) q++;
+    if (strncmp(q, "Banan(", 6) != 0) {
+        char tok[64];
+        size_t tl = 0;
+        while (q[tl] && !isspace((unsigned char)q[tl]) && tl < 60) tl++;
+        memcpy(tok, q, tl);
+        tok[tl] = '\0';
+        if (!*tok) snprintf(tok, sizeof(tok), "(empty program)");
+        *err = format_parse_error(1, tok,
+            "Perhaps you meant to wrap the program in a mandatory Banan( ... ) frame");
+        free(clean);
+        Program p0 = {0};
+        return p0;
+    }
+    int open = (int)(q - clean);
+    int close = find_matching(clean, open + 5, '(', ')');
+    if (close < 0) {
+        *err = format_parse_error(1, "Banan(",
+            "Perhaps you meant to close the Banan( ... ) frame with )");
+        free(clean);
+        Program p0 = {0};
+        return p0;
+    }
+    for (const char *after = clean + close + 1; *after; after++) {
+        if (!isspace((unsigned char)*after)) {
+            char tok[64];
+            size_t tl = 0;
+            while (after[tl] && !isspace((unsigned char)after[tl]) && tl < 60) tl++;
+            memcpy(tok, after, tl);
+            tok[tl] = '\0';
+            int ln = line_at_offset(clean, 0, 1, (size_t)(after - clean));
+            *err = format_parse_error(ln, tok,
+                "Perhaps you meant to move this inside the Banan( ... ) frame");
+            free(clean);
+            Program p0 = {0};
+            return p0;
+        }
+    }
+
+    char *inner = substr_dup(clean, (size_t)open + 6, (size_t)close);
     int total_lines = 1;
-    Program p = parse_block(clean, &total_lines, err);
+    Program p = parse_block(inner, &total_lines, err);
+    free(inner);
     free(clean);
     return p;
 }
