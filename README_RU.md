@@ -17,15 +17,11 @@
 
 Вся программа живёт внутри рамки `Banan( ... )` — вот этот `Banan()` это ящик бокс для базовых приколов. Без ящика канцелярия ничего не принимает. Серьёзно: попробуйте подать заявление без конверта — вам вернут его с кареточкой и подписью «Perhaps you meant...».
 
-Внутри ящика — три вида боксов, различаются символом на обеих границах:
-
-| Блок | Что это |
-|------|---------|
-| `[Banan] &{ ... }&` | бокс для переменных |
-| `[Banan] +{ ... }+` | бокс для print |
-| `[Banan] @{ ... }@` | бокс для логики |
+Внутри ящика — три вида боксов, различаются символом на обеих границах: `&{}` — переменные, `+{}` — print, `@{}` — логика.
 
 Комментарий — `&__ что угодно __$`. Он вырезается до парсинга и в конечный файл не попадает. Даже программа из одних комментариев — валидная программа, которая гордо ничего не делает.
+
+Дальше я вас учу на примерах. Комментарии внутри кода — часть урока.
 
 ---
 
@@ -36,7 +32,7 @@
 ```BananCode
 &__ Вот этот Banan() это ящик бокс для базовых приколов __$
 Banan(
-         &__ Вот это бокс для print __$
+         &__ Вот это вот это бокс для print __$
          [Banan] +{
                     Banan{Hello World!}$ &__ А вот это "$" буквально ';' но для принта. Спойлер — для переменных идёт "#$" __$
          }+
@@ -78,6 +74,187 @@ Hello World!
 
 ---
 
+## Если / иначе
+
+```BananCode
+Banan(
+         &__ Бокс переменных. Канонический терминатор строки — "#$" __$
+         [Banan] &{
+                   Banan{answer} = Banan{42}#$
+         }&
+         &__ Статья кодекса ":2" — это if. Условие живёт в скобках, тело — в #@{ } __$
+         Banan[$$<Banan{Banan:2}>$$]([Banan<Banan>]answer == 42) #@{
+                   [Banan] +{Banan{correct}}+ &__ ветка "да" __$
+         }##(
+                   [Banan] +{Banan{wrong}}+ &__ ветка "нет" __$
+         )@#
+)
+```
+
+Вывод:
+
+```
+correct
+```
+
+---
+
+## Пока
+
+```BananCode
+Banan(
+         [Banan] &{
+                   Banan{n} = Banan{3}#$ &__ счётчик __$
+         }&
+         &__ Статья ":3" — это while. Условие пересчитывается каждый виток __$
+         Banan[$$<Banan{Banan:3}>$$]([Banan<Banan>]n > 0) #@{
+                   [Banan] +{Banan{tick [Banan<Banan>]n}}+
+                   &__ Математика считается в переменную: [Banan<Banan{2}>]"выражение" __$
+                   [Banan] &{Banan{n} = [Banan<Banan{2}>]"[Banan<Banan>]n - 1"}&
+         }@#
+)
+```
+
+Вывод:
+
+```
+tick 3
+tick 2
+tick 1
+```
+
+---
+
+## Цикл-счётчик
+
+```BananCode
+Banan(
+         &__ Цикл без статьи — счётчик. Голый (N) делает N-1 витков. Эзотерика же __$
+         Banan[$$<Banan{Banan}>$$](3) #@{
+                   [Banan] +{Banan{step}}+
+         }@#
+)
+```
+
+Вывод:
+
+```
+step
+step
+```
+
+⚠️ Особенность: голый счётчик `(N)` делает **N−1** итераций. Чтобы получить ровно N, пишите `(N &= M)` (берётся левая часть):
+
+```BananCode
+Banan(
+         &__ (N &= M) — ровно N витков __$
+         Banan[$$<Banan{Banan}>$$](3 &= 3) #@{
+                   [Banan] +{Banan{step}}+
+         }@#
+)
+```
+
+Вывод:
+
+```
+step
+step
+step
+```
+
+---
+
+## Класс с подпрограммой
+
+```BananCode
+Banan(
+         &__ Статья <Banan{1}> — класс. Сначала бокс инициализации, потом список подпрограмм __$
+         [Banan<Banan{1}>] += (Greeter) @#{
+                   Banan{prefix} = Banan{>> }#$ &__ переменная класса — подпрограммы видят её __$
+         }##(
+                   &__ Подпрограмма Say __$
+                   [Banan<Banan{1}(Say)>] @#{
+                             [Banan] +{Banan{[Banan<Banan>]prefix subprogram says hi}}+
+                   }##
+         )#@ &__ Закрыватель класса — )#@, а не )@#. Не перепутайте. Мы перепутали __$
+
+         &__ Вызов: Класс.Подпрограмма __$
+         [Banan<Banan{1}(Greeter.Say)>]
+)
+```
+
+Вывод:
+
+```
+>>  subprogram says hi
+```
+
+---
+
+## Случайный выбор
+
+```BananCode
+Banan(
+         [Banan] +{
+                    &__ "?=" разделяет варианты, выбор случайный. Шулерский кубик __$
+                    Banan{dice: [Banan<Banan:&:[Banan<Banan{2}>]]"1=?2=?3"}
+         }+
+)
+```
+
+Вывод (при каждом запуске свой):
+
+```
+dice: 2
+```
+
+---
+
+## Всё вместе
+
+```BananCode
+Banan(
+         &__ Данные __$
+         [Banan] &{
+                   Banan{who} = Banan{World}#$
+                   Banan{n} = Banan{3}#$
+         }&
+
+         &__ Класс __$
+         [Banan<Banan{1}>] += (Greeter) @#{
+                   Banan{prefix} = Banan{>> }#$
+         }##(
+                   [Banan<Banan{1}(Say)>] @#{
+                             [Banan] +{Banan{[Banan<Banan>]prefix hi}}+
+                   }##
+         )#@
+         [Banan<Banan{1}(Greeter.Say)>]
+
+         &__ Вывод __$
+         [Banan] +{
+                    Banan{Hello, [Banan<Banan>]who!}
+         }+
+
+         &__ Логика __$
+         Banan[$$<Banan{Banan:3}>$$]([Banan<Banan>]n > 0) #@{
+                   [Banan] +{Banan{tick [Banan<Banan>]n}}+
+                   [Banan] &{Banan{n} = [Banan<Banan{2}>]"[Banan<Banan>]n - 1"}&
+         }@#
+)
+```
+
+Вывод:
+
+```
+>>  hi
+Hello, World!
+tick 3
+tick 2
+tick 1
+```
+
+---
+
 ## Справочник синтаксиса
 
 | Конструкция | Запись |
@@ -96,167 +273,6 @@ Hello World!
 | Комментарий | `&__ ...__$` |
 
 Условия в `if`/`while`: `==`, `!=!`, `<`, `<=`, `>`, `>=`. Обе стороны — литералы или `[Banan<Banan>]имя`.
-
----
-
-## Ещё примеры
-
-Все примеры проверены компилятором из этого репозитория; вывод приведён как есть.
-
-### Если / иначе
-
-```BananCode
-Banan(
-    [Banan] &{
-        Banan{answer} = Banan{42}#$
-    }&
-    Banan[$$<Banan{Banan:2}>$$]([Banan<Banan>]answer == 42) #@{
-        [Banan] +{Banan{correct}}+
-    }##(
-        [Banan] +{Banan{wrong}}+
-    )@#
-)
-```
-
-Вывод:
-
-```
-correct
-```
-
-### Пока
-
-```BananCode
-Banan(
-    [Banan] &{
-        Banan{n} = Banan{3}#$
-    }&
-    Banan[$$<Banan{Banan:3}>$$]([Banan<Banan>]n > 0) #@{
-        [Banan] +{Banan{tick [Banan<Banan>]n}}+
-        [Banan] &{Banan{n} = [Banan<Banan{2}>]"[Banan<Banan>]n - 1"}&
-    }@#
-)
-```
-
-Вывод:
-
-```
-tick 3
-tick 2
-tick 1
-```
-
-### Цикл-счётчик
-
-```BananCode
-Banan(
-    Banan[$$<Banan{Banan}>$$](3) #@{
-        [Banan] +{Banan{step}}+
-    }@#
-)
-```
-
-Вывод:
-
-```
-step
-step
-```
-
-⚠️ Особенность: голый счётчик `(N)` делает **N−1** итераций. Чтобы получить ровно N, пишите `(N &= M)` (берётся левая часть):
-
-```BananCode
-Banan(
-    Banan[$$<Banan{Banan}>$$](3 &= 3) #@{
-        [Banan] +{Banan{step}}+
-    }@#
-)
-```
-
-Вывод:
-
-```
-step
-step
-step
-```
-
-### Класс с подпрограммой
-
-```BananCode
-Banan(
-    [Banan<Banan{1}>] += (Greeter) @#{
-        Banan{prefix} = Banan{>> }#$
-    }##(
-        [Banan<Banan{1}(Say)>] @#{
-            [Banan] +{Banan{[Banan<Banan>]prefix subprogram says hi}}+
-        }##
-    )#@
-
-    [Banan<Banan{1}(Greeter.Say)>]
-)
-```
-
-Вывод:
-
-```
->>  subprogram says hi
-```
-
-### Случайный выбор
-
-```BananCode
-Banan(
-    [Banan] +{
-        Banan{dice: [Banan<Banan:&:[Banan<Banan{2}>]]"1=?2=?3"}
-    }+
-)
-```
-
-Вывод (при каждом запуске свой):
-
-```
-dice: 2
-```
-
-### Всё вместе
-
-```BananCode
-Banan(
-    [Banan] &{
-        Banan{who} = Banan{World}#$
-        Banan{n} = Banan{3}#$
-    }&
-
-    [Banan<Banan{1}>] += (Greeter) @#{
-        Banan{prefix} = Banan{>> }#$
-    }##(
-        [Banan<Banan{1}(Say)>] @#{
-            [Banan] +{Banan{[Banan<Banan>]prefix hi}}+
-        }##
-    )#@
-    [Banan<Banan{1}(Greeter.Say)>]
-
-    [Banan] +{
-        Banan{Hello, [Banan<Banan>]who!}
-    }+
-
-    Banan[$$<Banan{Banan:3}>$$]([Banan<Banan>]n > 0) #@{
-        [Banan] +{Banan{tick [Banan<Banan>]n}}+
-        [Banan] &{Banan{n} = [Banan<Banan{2}>]"[Banan<Banan>]n - 1"}&
-    }@#
-)
-```
-
-Вывод:
-
-```
->>  hi
-Hello, World!
-tick 3
-tick 2
-tick 1
-```
 
 ---
 
