@@ -1089,6 +1089,10 @@ Program parse_program(const char *src, char **err) {
 
     const char *q = clean;
     while (*q && isspace((unsigned char)*q)) q++;
+    if (!*q) {
+        Program p0 = {0};
+        return p0;
+    }
     if (strncmp(q, "Banan(", 6) != 0) {
         char tok[64];
         size_t tl = 0;
