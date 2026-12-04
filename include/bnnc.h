@@ -153,6 +153,9 @@ typedef struct {
 
 char *read_file(const char *path);
 int write_file(const char *path, const unsigned char *data, size_t len);
+void *xchecked_malloc(size_t n);
+void *xchecked_realloc(void *p, size_t n);
+void *xchecked_calloc(size_t n, size_t sz);
 char *path_dirname_dup(const char *path);
 char *path_join_dup(const char *a, const char *b);
 

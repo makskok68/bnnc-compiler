@@ -8,7 +8,7 @@
 static char *xstrdup(const char *s) {
     if (!s) return NULL;
     size_t n = strlen(s);
-    char *d = calloc(n + 1, 1);
+    char *d = xchecked_calloc(n + 1, 1);
     memcpy(d, s, n);
     return d;
 }
@@ -18,7 +18,7 @@ static Expr parse_rhs_expr(const char *rhs);
 
 static char *substr_dup(const char *s, size_t a, size_t b) {
     if (b < a) b = a;
-    char *out = calloc((b - a) + 1, 1);
+    char *out = xchecked_calloc((b - a) + 1, 1);
     memcpy(out, s + a, b - a);
     return out;
 }
@@ -33,7 +33,7 @@ static char *trim_dup(const char *s) {
 static void stmt_push(StmtList *l, Stmt s) {
     if (l->len == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 8;
-        l->items = realloc(l->items, l->cap * sizeof(Stmt));
+        l->items = xchecked_realloc(l->items, l->cap * sizeof(Stmt));
     }
     l->items[l->len++] = s;
 }
@@ -41,7 +41,7 @@ static void stmt_push(StmtList *l, Stmt s) {
 static void fpart_push(FString *f, bool is_var, const char *text) {
     if (f->len == f->cap) {
         f->cap = f->cap ? f->cap * 2 : 4;
-        f->parts = realloc(f->parts, f->cap * sizeof(FStringPart));
+        f->parts = xchecked_realloc(f->parts, f->cap * sizeof(FStringPart));
     }
     f->parts[f->len].is_var = is_var;
     f->parts[f->len].text = xstrdup(text);
@@ -51,7 +51,7 @@ static void fpart_push(FString *f, bool is_var, const char *text) {
 static Expr parse_banan_brace_expr(const char *raw) {
     Expr e = {0};
     size_t n = strlen(raw);
-    char *buf = malloc(n + 1);
+    char *buf = xchecked_malloc(n + 1);
     size_t bo = 0;
     size_t lit_start = 0;
     for (size_t i = 0; i < n;) {
@@ -73,7 +73,7 @@ static Expr parse_banan_brace_expr(const char *raw) {
                         free(txt);
                     }
                     size_t span = (size_t)(q2 - q1) + 1;
-                    char *txt2 = malloc(10 + span + 1);
+                    char *txt2 = xchecked_malloc(10 + span + 1);
                     if (no_minus) {
                         memcpy(txt2, "[CHOICE:-]\"", 10);
                         memcpy(txt2 + 10, q1, span);
@@ -143,7 +143,7 @@ static Expr parse_banan_brace_expr(const char *raw) {
 
 static char *strip_terminators_dup(const char *s) {
     size_t n = strlen(s);
-    char *out = calloc(n + 1, 1);
+    char *out = xchecked_calloc(n + 1, 1);
     size_t o = 0;
     bool in_brace = false;
     for (size_t k = 0; k < n; k++) {
@@ -268,7 +268,7 @@ static Expr parse_rhs_expr(const char *rhs) {
         char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
         if (q1 && q2 && q2 > q1) {
             char *expr = substr_dup(t, (size_t)(q1 - t) + 1, (size_t)(q2 - t));
-            char *chunk = malloc(strlen(expr) + 13);
+            char *chunk = xchecked_malloc(strlen(expr) + 13);
             sprintf(chunk, no_minus ? "[CHOICE:-]\"%s\"" : "[CHOICE]\"%s\"", expr);
             free(expr);
             if (strstr(chunk, "[Banan<Banan>]")) {
@@ -289,7 +289,7 @@ static Expr parse_rhs_expr(const char *rhs) {
             if (end && end > inside) {
                 char *expr = substr_dup(inside, 1, (size_t)(end - inside));
                 if (strstr(expr, "[Banan<Banan>]")) {
-                    char *math_wrapped = malloc(strlen(expr) + 8);
+                    char *math_wrapped = xchecked_malloc(strlen(expr) + 8);
                     sprintf(math_wrapped, "[MATH]%s", expr);
                     e = parse_banan_brace_expr(math_wrapped);
                     free(math_wrapped);
@@ -366,7 +366,7 @@ static Expr parse_condition_expr(const char *cond) {
         char *lhs = trim_dup(substr_dup(t, 0, (size_t)(op - t)));
         char *rhs = trim_dup(op + oplen);
         size_t need = strlen(lhs) + strlen(rhs) + (size_t)oplen + 4;
-        char *lit = malloc(need);
+        char *lit = xchecked_malloc(need);
         snprintf(lit, need, "%s %.*s %s", lhs, oplen, op, rhs);
         e.type = EXPR_LITERAL;
         e.literal = lit;
@@ -399,7 +399,7 @@ static char *source_line_dup(int line_no) {
     }
     const char *e = strchr(q, '\n');
     size_t len = e ? (size_t)(e - q) : strlen(q);
-    char *out = malloc(len + 1);
+    char *out = xchecked_malloc(len + 1);
     memcpy(out, q, len);
     out[len] = '\0';
     return out;
@@ -435,7 +435,7 @@ static char *format_parse_error(int line_no, const char *needle, const char *hin
     if (col < 0) { col = 0; clen = strlen(line_text); }
     else clen = strlen(needle);
     size_t cap = pfx + 2 * strlen(line_text) + clen + strlen(hint) + 64;
-    char *out = malloc(cap);
+    char *out = xchecked_malloc(cap);
     size_t o = (size_t)snprintf(out, cap, "[Banan]: Parse error, in\n%s: %s\n", num, line_text);
     for (size_t k = 0; k < pfx + (size_t)col; k++) out[o++] = ' ';
     for (size_t k = 0; k < clen; k++) out[o++] = '^';
@@ -456,7 +456,7 @@ static void parse_decls_into(StmtList *out, const char *block, int start_line, c
     while (*ln) {
         const char *eol = strchr(ln, '\n');
         size_t len = eol ? (size_t)(eol - ln) : strlen(ln);
-        char *raw = malloc(len + 1);
+        char *raw = xchecked_malloc(len + 1);
         memcpy(raw, ln, len);
         raw[len] = '\0';
         char *t = trim_dup(raw);
@@ -589,7 +589,27 @@ static int push_paragraph_prints(StmtList *out, const char *content, int start_l
     return count;
 }
 
+static Program parse_block_inner(const char *src, int *line_counter, char **err);
+
+#define BNNC_MAX_BLOCK_DEPTH 512
+static int g_block_depth = 0;
+
 static Program parse_block(const char *src, int *line_counter, char **err) {
+    if (g_block_depth >= BNNC_MAX_BLOCK_DEPTH) {
+        char err_buf[256];
+        snprintf(err_buf, sizeof(err_buf),
+                 "[ParseError] Block nesting deeper than %d levels at line %d",
+                 BNNC_MAX_BLOCK_DEPTH, *line_counter);
+        *err = xstrdup(err_buf);
+        return (Program){0};
+    }
+    g_block_depth++;
+    Program p = parse_block_inner(src, line_counter, err);
+    g_block_depth--;
+    return p;
+}
+
+static Program parse_block_inner(const char *src, int *line_counter, char **err) {
     Program p = {0};
     size_t n = strlen(src);
     size_t i = 0;
@@ -808,7 +828,7 @@ static Program parse_block(const char *src, int *line_counter, char **err) {
                         if (*err) { free(subn); free(init); free(subs); return p; }
                         if (s.as.class_def.subs_len == s.as.class_def.subs_cap) {
                             s.as.class_def.subs_cap = s.as.class_def.subs_cap ? s.as.class_def.subs_cap * 2 : 4;
-                            s.as.class_def.subs = realloc(s.as.class_def.subs, s.as.class_def.subs_cap * sizeof(SubClassDef));
+                            s.as.class_def.subs = xchecked_realloc(s.as.class_def.subs, s.as.class_def.subs_cap * sizeof(SubClassDef));
                         }
                         s.as.class_def.subs[s.as.class_def.subs_len].name = subn;
                         s.as.class_def.subs[s.as.class_def.subs_len].body = sp.body;
@@ -1037,7 +1057,7 @@ Program parse_program(const char *src, char **err) {
     *err = NULL;
     g_src = src;
     size_t n = strlen(src);
-    char *clean = malloc(n + 1);
+    char *clean = xchecked_malloc(n + 1);
     size_t o = 0, i = 0;
     while (i < n) {
         if (src[i] == '\\' && i + 1 < n) {

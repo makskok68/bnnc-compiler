@@ -24,7 +24,7 @@ struct ClassInstance {
 static char *xstrdup(const char *s) {
     if (!s) return NULL;
     size_t n = strlen(s);
-    char *d = calloc(n + 1, 1);
+    char *d = xchecked_calloc(n + 1, 1);
     memcpy(d, s, n);
     return d;
 }
@@ -32,7 +32,7 @@ static char *xstrdup(const char *s) {
 static void out_push(Output *o, const char *line) {
     if (o->len == o->cap) {
         o->cap = o->cap ? o->cap * 2 : 8;
-        o->lines = realloc(o->lines, o->cap * sizeof(char *));
+        o->lines = xchecked_realloc(o->lines, o->cap * sizeof(char *));
     }
     o->lines[o->len++] = xstrdup(line);
 }
@@ -53,8 +53,8 @@ static void env_set(Env *e, const char *k, Value v) {
     }
     if (e->len == e->cap) {
         e->cap = e->cap ? e->cap * 2 : 8;
-        e->keys = realloc(e->keys, e->cap * sizeof(char *));
-        e->vals = realloc(e->vals, e->cap * sizeof(Value));
+        e->keys = xchecked_realloc(e->keys, e->cap * sizeof(char *));
+        e->vals = xchecked_realloc(e->vals, e->cap * sizeof(Value));
     }
     e->keys[e->len] = xstrdup(k);
     e->vals[e->len] = value_copy(v);
@@ -162,7 +162,7 @@ static bool eval_condition(Runtime *rt, Env *env, const Expr *cond, char **err) 
         const char *op = find_compare_op_rt(lit, &oplen);
         if (op) {
             size_t lhs_len = (size_t)(op - lit);
-            char *lhs_raw = malloc(lhs_len + 1);
+            char *lhs_raw = xchecked_malloc(lhs_len + 1);
             memcpy(lhs_raw, lit, lhs_len);
             lhs_raw[lhs_len] = '\0';
             char *rhs_raw = xstrdup(op + oplen);
@@ -243,7 +243,7 @@ static char *choice_eval(const char *expr, bool no_minus) {
     if (sep && !strstr(sep + 2, "=?")) {
         size_t alen = (size_t)(sep - expr);
         while (alen > 0 && isspace((unsigned char)expr[alen - 1])) alen--;
-        char *side_a = malloc(alen + 1);
+        char *side_a = xchecked_malloc(alen + 1);
         memcpy(side_a, expr, alen);
         side_a[alen] = '\0';
         const char *bp = sep + 2;
@@ -269,7 +269,7 @@ static char *choice_eval(const char *expr, bool no_minus) {
             bool up = (end[-2] == '<');
             size_t blen = elen - 2;
             while (blen > 0 && isspace((unsigned char)expr[blen - 1])) blen--;
-            char *side = malloc(blen + 1);
+            char *side = xchecked_malloc(blen + 1);
             memcpy(side, expr, blen);
             side[blen] = '\0';
             long n = 0;
@@ -301,13 +301,13 @@ static char *choice_eval(const char *expr, bool no_minus) {
     while (start < end && isspace((unsigned char)expr[start])) start++;
     while (end > start && isspace((unsigned char)expr[end - 1])) end--;
     size_t len = end - start;
-    char *alt = malloc(len + 1);
+    char *alt = xchecked_malloc(len + 1);
     memcpy(alt, expr + start, len);
     alt[len] = '\0';
     if (len == 8 && strncmp(alt, "Banan[1]", 8) == 0) { free(alt); return xstrdup("1"); }
     if (len == 8 && strncmp(alt, "Banan[0]", 8) == 0) { free(alt); return xstrdup("0"); }
     if (len >= 2 && alt[0] == '"' && alt[len - 1] == '"') {
-        char *text = malloc(len - 1);
+        char *text = xchecked_malloc(len - 1);
         memcpy(text, alt + 1, len - 2);
         text[len - 2] = '\0';
         free(alt);
@@ -318,7 +318,7 @@ static char *choice_eval(const char *expr, bool no_minus) {
 
 static char *choice_splice(const char *in) {
     size_t cap = strlen(in) * 2 + 16;
-    char *out = malloc(cap);
+    char *out = xchecked_malloc(cap);
     size_t o = 0;
     for (size_t i = 0; in[i];) {
         bool no_minus = false;
@@ -329,12 +329,12 @@ static char *choice_splice(const char *in) {
             const char *q2 = strchr(q1 + 1, '"');
             if (q2) {
                 size_t elen = (size_t)(q2 - q1) - 1;
-                char *expr = malloc(elen + 1);
+                char *expr = xchecked_malloc(elen + 1);
                 memcpy(expr, q1 + 1, elen);
                 expr[elen] = '\0';
                 char *picked = choice_eval(expr, no_minus);
                 size_t pl = strlen(picked);
-                if (o + pl + 1 > cap) { cap = (o + pl + 1) * 2; out = realloc(out, cap); }
+                if (o + pl + 1 > cap) { cap = (o + pl + 1) * 2; out = xchecked_realloc(out, cap); }
                 memcpy(out + o, picked, pl);
                 o += pl;
                 free(picked);
@@ -343,7 +343,7 @@ static char *choice_splice(const char *in) {
                 continue;
             }
         }
-        if (o + 2 > cap) { cap = cap * 2 + 16; out = realloc(out, cap); }
+        if (o + 2 > cap) { cap = cap * 2 + 16; out = xchecked_realloc(out, cap); }
         out[o++] = in[i++];
     }
     out[o] = '\0';
@@ -373,7 +373,7 @@ static Value eval_expr(Runtime *rt, Env *env, const Expr *e, char **err) {
     }
     if (e->type == EXPR_FSTRING) {
         size_t cap = 64, len = 0;
-        char *out = calloc(cap, 1);
+        char *out = xchecked_calloc(cap, 1);
         for (size_t i = 0; i < e->fstr.len; i++) {
             char *part = NULL;
             if (e->fstr.parts[i].is_var) {
@@ -383,7 +383,7 @@ static Value eval_expr(Runtime *rt, Env *env, const Expr *e, char **err) {
                 else part = value_to_str(pv);
             } else part = xstrdup(e->fstr.parts[i].text);
             size_t np = strlen(part);
-            if (len + np + 1 > cap) { cap = (len + np + 1) * 2; out = realloc(out, cap); }
+            if (len + np + 1 > cap) { cap = (len + np + 1) * 2; out = xchecked_realloc(out, cap); }
             memcpy(out + len, part, np); len += np; out[len] = '\0';
             free(part);
         }
@@ -420,7 +420,7 @@ static struct ClassInstance *class_find(Runtime *rt, const char *name) {
 static void class_store(Runtime *rt, struct ClassInstance ci) {
     if (rt->classes.len == rt->classes.cap) {
         rt->classes.cap = rt->classes.cap ? rt->classes.cap * 2 : 4;
-        rt->classes.items = realloc(rt->classes.items, rt->classes.cap * sizeof(struct ClassInstance));
+        rt->classes.items = xchecked_realloc(rt->classes.items, rt->classes.cap * sizeof(struct ClassInstance));
     }
     rt->classes.items[rt->classes.len++] = ci;
 }
@@ -499,7 +499,7 @@ static int import_lib(Runtime *rt, const char *path, const char *class_name, cha
             }
             if (n == cap) {
                 cap = cap ? cap * 2 : 8;
-                names = realloc(names, cap * sizeof(char *));
+                names = xchecked_realloc(names, cap * sizeof(char *));
             }
             names[n++] = xstrdup(nm);
         }
@@ -532,11 +532,11 @@ static int import_lib(Runtime *rt, const char *path, const char *class_name, cha
         const char *end = p;
         while (end > start && isspace((unsigned char)end[-1])) end--;
         size_t len = (size_t)(end - start);
-        char *name = malloc(len + 1);
+        char *name = xchecked_malloc(len + 1);
         memcpy(name, start, len);
         name[len] = '\0';
         if (!class_find(rt, name)) {
-            char *msg = malloc(len + 64);
+            char *msg = xchecked_malloc(len + 64);
             sprintf(msg, "RuntimeError: class not found in lib: %s", name);
             *err = msg;
             free(name);
@@ -582,7 +582,7 @@ static int exec_stmt(Runtime *rt, Env *env, const Stmt *s, char **err) {
             Env class_env = {0};
             for (size_t i = 0; i < s->as.class_def.init_body.len; i++) if (exec_stmt(rt, &class_env, &s->as.class_def.init_body.items[i], err) != 0) return -1;
             ci.subs_len = s->as.class_def.subs_len;
-            ci.subs = calloc(ci.subs_len, sizeof(SubClassInstance));
+            ci.subs = xchecked_calloc(ci.subs_len, sizeof(SubClassInstance));
             for (size_t i = 0; i < ci.subs_len; i++) {
                 ci.subs[i].name = xstrdup(s->as.class_def.subs[i].name);
                 ci.subs[i].body = s->as.class_def.subs[i].body;
@@ -669,7 +669,7 @@ int runtime_run(Runtime *rt, const Program *p, char **err) {
 char *runtime_output_joined(const Runtime *rt) {
     size_t n = 1;
     for (size_t i = 0; i < rt->output.len; i++) n += strlen(rt->output.lines[i]) + 1;
-    char *out = calloc(n, 1);
+    char *out = xchecked_calloc(n, 1);
     size_t k = 0;
     for (size_t i = 0; i < rt->output.len; i++) {
         size_t m = strlen(rt->output.lines[i]);
