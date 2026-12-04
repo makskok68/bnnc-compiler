@@ -4,6 +4,33 @@
 #include <stdlib.h>
 #include <string.h>
 
+void *xchecked_malloc(size_t n) {
+    void *p = malloc(n);
+    if (!p) {
+        fprintf(stderr, "[ERROR] Out of memory (%zu bytes)\n", n);
+        exit(1);
+    }
+    return p;
+}
+
+void *xchecked_realloc(void *p, size_t n) {
+    void *q = realloc(p, n);
+    if (!q) {
+        fprintf(stderr, "[ERROR] Out of memory (%zu bytes)\n", n);
+        exit(1);
+    }
+    return q;
+}
+
+void *xchecked_calloc(size_t n, size_t sz) {
+    void *p = calloc(n, sz);
+    if (!p) {
+        fprintf(stderr, "[ERROR] Out of memory (%zu x %zu bytes)\n", n, sz);
+        exit(1);
+    }
+    return p;
+}
+
 char *read_file(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;

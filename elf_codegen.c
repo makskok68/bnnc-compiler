@@ -15,7 +15,7 @@ typedef struct {
 static void bpush(Bytes *b, const void *p, size_t n) {
     if (b->len + n > b->cap) {
         b->cap = (b->len + n) * 2 + 64;
-        b->buf = realloc(b->buf, b->cap);
+        b->buf = xchecked_realloc(b->buf, b->cap);
     }
     memcpy(b->buf + b->len, p, n);
     b->len += n;
@@ -132,7 +132,7 @@ int emit_elf_print(const char *out_path, const char *text, char **err) {
 
     if (write_file(out_path, out.buf, out.len) != 0) {
         const char *msg = "CodegenError: cannot write output file";
-        *err = calloc(strlen(msg) + 1, 1);
+        *err = xchecked_calloc(strlen(msg) + 1, 1);
         memcpy(*err, msg, strlen(msg));
         free(text_sec.buf); free(rodata_sec.buf); free(out.buf);
         return -1;
